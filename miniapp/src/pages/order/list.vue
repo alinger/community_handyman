@@ -72,6 +72,11 @@ function goDetail(orderNo: string) {
   uni.navigateTo({ url: `/pages/order/detail?orderNo=${orderNo}` })
 }
 
+/** 访客态引导卡：页面自身也给出明确提示，不依赖弹窗一定能弹出 */
+function goLogin() {
+  uni.reLaunch({ url: `/pages/auth/login?redirect=${encodeURIComponent('/pages/order/list')}&reason=auth` })
+}
+
 function slotLabel(code: string): string {
   return slotTextOf(code)
 }
@@ -156,8 +161,16 @@ function onAction(o: Order, key: string) {
 
 <template>
   <view class="page">
+    <!-- 访客/未登录：不显示空白列表和「还没有订单」的误导文案，直接给出登录引导 -->
+    <view v-if="!user.isLoggedIn" class="guest-tip">
+      <view class="guest-tip-icon">📋</view>
+      <view class="guest-tip-title">登录后查看我的订单</view>
+      <view class="guest-tip-desc">订单进度、服务时间与费用明细都在这里</view>
+      <view class="btn-primary guest-tip-btn" @tap="goLogin">去登录</view>
+    </view>
+
     <!-- 分段控制器吸顶：列表滚动时保持在顶部，切换 tab 不用滚回去 -->
-    <view class="seg-wrap">
+    <view v-if="user.isLoggedIn" class="seg-wrap">
       <view class="seg">
         <view
           v-for="t in tabs"
@@ -171,7 +184,7 @@ function onAction(o: Order, key: string) {
       </view>
     </view>
 
-    <view v-if="!loading && orders.length === 0" class="empty">
+    <view v-if="user.isLoggedIn && !loading && orders.length === 0" class="empty">
       还没有订单，回首页挑一项服务吧
     </view>
 
@@ -483,5 +496,36 @@ function onAction(o: Order, key: string) {
   color: var(--text-light);
   font-size: 23rpx;
   padding: 28rpx 0;
+}
+
+/* ---------- 访客登录引导 ---------- */
+.guest-tip {
+  margin: 120rpx 40rpx 0;
+  padding: 60rpx 40rpx;
+  background: #fff;
+  border-radius: 20rpx;
+  text-align: center;
+}
+
+.guest-tip-icon {
+  font-size: 64rpx;
+  line-height: 1.4;
+}
+
+.guest-tip-title {
+  margin-top: 16rpx;
+  font-size: 32rpx;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.guest-tip-desc {
+  margin-top: 12rpx;
+  font-size: 25rpx;
+  color: var(--text-sub);
+}
+
+.guest-tip-btn {
+  margin-top: 44rpx;
 }
 </style>

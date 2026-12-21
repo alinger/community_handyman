@@ -3,7 +3,7 @@ import { computed, onUnmounted, reactive, ref } from 'vue'
 import { onLoad } from '@dcloudio/uni-app'
 import { useUserStore } from '@/store/user'
 import { sendSmsCode } from '@/api'
-import { ApiError } from '@/utils/request'
+import { neutralAuthError } from '@/utils/auth'
 
 const user = useUserStore()
 
@@ -21,7 +21,19 @@ let timer: ReturnType<typeof setInterval> | null = null
 const redirect = ref('')
 /** 被拦截过来的原因：auth 表示是「操作需要登录」，用于顶部提示 */
 const reason = ref('')
+/** 协议必须用户主动勾选，默认不勾选；平台审核明确禁止默认/自动同意 */
+const agreed = ref(false)
 const wxLoading = ref(false)
+
+function toggleAgree() {
+  agreed.value = !agreed.value
+}
+
+function needAgree() {
+  if (agreed.value) return false
+  uni.showToast({ title: '请先阅读并同意服务条款与隐私政策', icon: 'none' })
+  return true
+}
 
 const canSubmit = computed(() => {
   if (form.phone.length !== 11) return false
@@ -92,7 +104,7 @@ async function onSendCode() {
   } catch (e) {
     uni.showModal({
       title: '发送失败',
-      content: e instanceof ApiError ? e.message : '请稍后重试',
+      content: neutralAuthError(e),
       showCancel: false,
     })
   } finally {
@@ -102,6 +114,7 @@ async function onSendCode() {
 
 async function onSubmit() {
   if (submitting.value) return
+  if (needAgree()) return
   if (!validPhone()) return
   if (mode.value === 'password' && form.password.length < 6) {
     uni.showToast({ title: '密码至少 6 位', icon: 'none' })
@@ -125,7 +138,7 @@ async function onSubmit() {
   } catch (e) {
     uni.showModal({
       title: '登录失败',
-      content: e instanceof ApiError ? e.message : '请稍后重试',
+      content: neutralAuthError(e),
       showCancel: false,
     })
   } finally {
@@ -142,24 +155,26 @@ function goAfterAuth() {
   }, 500)
 }
 
-/** 微信一键授权登录：小程序内直接拉授权，H5 会提示不支持 */
-async function onWechatLogin() {
+/** 快捷登录：小程序内静默换取登录态，H5 会提示不支持 */
+async function onQuickLogin() {
   if (wxLoading.value) return
+  if (needAgree()) return
   wxLoading.value = true
   try {
     // 昵称头像不强制索取：拿不到也能建号，用户可在设置页补
     const s = await user.loginByWechat()
-    // 还没手机号：先去补资料（头像/昵称/手机号都能从微信授权拿到），
-    // 不阻断浏览，但下单前必须有手机号，所以趁登录这一次一次性补齐最省事
+    // 还没手机号也不阻断浏览（后端约定 need_bind_phone 仅表示「可引导绑定」）。
+    // 平台规范要求先浏览体验再自主选择授权，因此不在登录后立刻跳资料页
+    // 索取手机号/头像/昵称；用户在「设置 - 编辑资料」可自行补充，
+    // 下单时若确有需要再由业务页说明原由后引导。
     if (s.need_bind_phone) {
-      uni.reLaunch({ url: '/pages/auth/profile' })
-      return
+      uni.showToast({ title: '已登录，可随时在设置中补充手机号', icon: 'none' })
+    } else {
+      uni.showToast({ title: '登录成功', icon: 'success' })
     }
-    uni.showToast({ title: '登录成功', icon: 'success' })
     goAfterAuth()
   } catch (e) {
-    const msg = e instanceof ApiError ? e.message : (e as Error).message || '请稍后重试'
-    uni.showModal({ title: '微信登录失败', content: msg, showCancel: false })
+    uni.showModal({ title: '快捷登录失败', content: neutralAuthError(e), showCancel: false })
   } finally {
     wxLoading.value = false
   }
@@ -198,10 +213,9 @@ function goDoc(type: 'terms' | 'privacy') {
         该操作需要登录后才能继续
       </view>
 
-      <!-- 微信一键授权：主推路径，放在最前 -->
-      <view class="btn-wx" :class="{ 'is-disabled': wxLoading }" @tap="onWechatLogin">
-        <text class="wx-icon">微</text>
-        <text>{{ wxLoading ? '授权中…' : '微信一键登录' }}</text>
+      <!-- 快捷登录：中性文案与品牌色，不使用任何易与官方混淆的字样或标识 -->
+      <view class="btn-quick" :class="{ 'is-disabled': wxLoading }" @tap="onQuickLogin">
+        <text>{{ wxLoading ? '登录中…' : '快捷登录' }}</text>
       </view>
 
       <view class="or-row">
@@ -281,16 +295,21 @@ function goDoc(type: 'terms' | 'privacy') {
       </view>
 
       <view class="guest-row">
-        <text class="guest-link" @tap="onGuest">先随便逛逛 ›</text>
+        <text class="guest-link" @tap="onGuest">暂不登录，返回浏览 ›</text>
       </view>
       <view v-if="mode === 'sms'" class="tip-row">未注册的手机号验证后将自动创建账号</view>
     </view>
 
-    <view class="agree">
-      登录即表示同意
-      <text class="link" @tap="goDoc('terms')">《服务条款》</text>
-      与
-      <text class="link" @tap="goDoc('privacy')">《隐私政策》</text>
+    <view class="agree" @tap="toggleAgree">
+      <view class="agree-check" :class="{ checked: agreed }">
+        <text v-if="agreed" class="tick">✓</text>
+      </view>
+      <view class="agree-text">
+        我已阅读并同意
+        <text class="link" @tap.stop="goDoc('terms')">《服务条款》</text>
+        与
+        <text class="link" @tap.stop="goDoc('privacy')">《隐私政策》</text>
+      </view>
     </view>
 
   </view>
@@ -345,32 +364,21 @@ function goDoc(type: 'terms' | 'privacy') {
   font-size: 23rpx;
 }
 
-.btn-wx {
+.btn-quick {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 12rpx;
   height: 92rpx;
   border-radius: 16rpx;
-  background: #07c160;
+  background: var(--brand);
   color: #fff;
   font-size: 30rpx;
   font-weight: 600;
-  box-shadow: 0 6rpx 18rpx rgba(7, 193, 96, 0.24);
+  box-shadow: 0 6rpx 18rpx rgba(15, 127, 120, 0.2);
 }
 
-.btn-wx.is-disabled {
+.btn-quick.is-disabled {
   opacity: 0.6;
-}
-
-.wx-icon {
-  width: 40rpx;
-  height: 40rpx;
-  border-radius: 50%;
-  background: rgba(255, 255, 255, 0.24);
-  font-size: 22rpx;
-  line-height: 40rpx;
-  text-align: center;
 }
 
 .or-row {
@@ -511,10 +519,35 @@ function goDoc(type: 'terms' | 'privacy') {
 
 .agree {
   margin-top: 32rpx;
-  text-align: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   font-size: 22rpx;
   color: var(--text-light);
   line-height: 1.7;
+}
+
+.agree-check {
+  width: 26rpx;
+  height: 26rpx;
+  margin-right: 8rpx;
+  border: 2rpx solid var(--border-color, #c9d0d5);
+  border-radius: 6rpx;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.agree-check.checked {
+  background: var(--brand-dark);
+  border-color: var(--brand-dark);
+}
+
+.agree-check .tick {
+  color: #fff;
+  font-size: 20rpx;
+  line-height: 1;
 }
 
 .agree .link {

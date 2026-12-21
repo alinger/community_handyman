@@ -13,6 +13,7 @@
  */
 import { computed } from 'vue'
 import { useUserStore } from '@/store/user'
+import { requireLogin } from '@/utils/auth'
 
 const props = defineProps<{ current: string }>()
 const user = useUserStore()
@@ -32,8 +33,22 @@ const items = computed(() => {
   ]
 })
 
+/**
+ * 这三个 tab 的内容本身就是「这个用户的数据」，访客点它们时必须先说明原由。
+ * 「我的」页是浏览类页面，访客可正常进入，不在此列。
+ */
+const AUTH_TIPS: Record<string, string> = {
+  orders: '查看我的订单需要登录，是否前往登录？',
+  ptasks: '查看服务方任务需要登录，是否前往登录？',
+  pool: '查看接单池需要登录，是否前往登录？',
+}
+
 function go(item: { key: string; path: string }) {
   if (item.key === props.current) return
+  // 必须在跳转前拦截：等页面 onShow 的守卫再跳会形成两次 reLaunch 叠加，
+  // 订单页会停在白屏。弹窗确认后带 redirect 去登录，成功可回到目标页。
+  const tip = AUTH_TIPS[item.key]
+  if (tip && !requireLogin(tip, item.path)) return
   uni.reLaunch({ url: item.path })
 }
 </script>

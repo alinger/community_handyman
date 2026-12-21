@@ -143,7 +143,7 @@ onShow(async () => {
 })
 
 function goAddress() {
-  if (!requireLogin()) return
+  if (!requireLogin('管理常用地址需要登录，是否前往登录？', '/pages/address/index')) return
   uni.navigateTo({ url: '/pages/address/index' })
 }
 
@@ -153,19 +153,19 @@ function goLogin() {
 
 /** 设置入口放在个人信息区右上角，符合主流 App 的入口习惯 */
 function goSettings() {
-  if (!requireLogin()) return
+  if (!requireLogin('账号设置需要登录，是否前往登录？', '/pages/settings/index')) return
   uni.navigateTo({ url: '/pages/settings/index' })
 }
 
 function goOrders() {
-  if (!requireLogin()) return
+  if (!requireLogin('查看我的订单需要登录，是否前往登录？', '/pages/order/list')) return
   uni.reLaunch({ url: '/pages/order/list' })
 }
 
 function callService() {
   uni.showModal({
     title: '联系客服',
-    content: '客服电话：021-0000 0000（工作日 9:00-18:00）',
+    content: '客服电话：13966088440（工作日 9:00-18:00）',
     showCancel: false,
   })
 }

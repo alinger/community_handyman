@@ -76,7 +76,7 @@ function goAddress() {
 function copySupport() {
   uni.showModal({
     title: '想让这里也开通？',
-    content: '把小区名称发给客服（021-0000 0000），我们会按需求排期开通。',
+    content: '把小区名称发给客服（13966088440），我们会按需求排期开通。',
     showCancel: false,
   })
 }

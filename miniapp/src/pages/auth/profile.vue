@@ -3,18 +3,19 @@ import { computed, reactive, ref } from 'vue'
 import { onLoad } from '@dcloudio/uni-app'
 import { useUserStore } from '@/store/user'
 import { uploadAvatar, sendSmsCode } from '@/api'
-import { ApiError, BASE_URL } from '@/utils/request'
+import { BASE_URL } from '@/utils/request'
+import { neutralAuthError } from '@/utils/auth'
 
 /**
- * 资料完善页：头像、昵称、手机号。
+ * 资料完善页：头像、昵称、手机号（均为可选，页面提供「稍后再说」退出）。
  *
- * 三个字段都来自微信授权，但方式不同，页面上要分别处理：
- * - 头像：button open-type="chooseAvatar"，拿到的是微信头像的临时路径；
- * - 昵称：input type="nickname"，微信键盘会给出「使用微信昵称」；
- * - 手机号：button open-type="getPhoneNumber"，拿到一次性 code，后端换号。
+ * 三个字段的获取方式不同，页面上要分别处理：
+ * - 头像：button open-type="chooseAvatar" 拿临时路径；
+ * - 昵称：input type="nickname" 由用户自行输入或选键盘推荐；
+ * - 手机号：button open-type="getPhoneNumber" 拿一次性 code，后端换号。
  *
- * 微信已回收 getUserProfile / getUserInfo 的静默授权，没有「一键拿到头像昵称」的接口了，
- * 必须由用户各自点一下确认——这不是实现取巧，是平台现在的规则。
+ * 页面文案保持中性，不出现易与官方混淆的字样或标识；
+ * 该页是「手机号快速验证组件」的前置页面，属于审核重点。
  */
 
 const user = useUserStore()
@@ -72,7 +73,7 @@ function startCountdown(sec: number) {
   }, 1000)
 }
 
-/** 选头像：微信端用 chooseAvatar，其它端退化为相册选图 */
+/** 选头像：小程序端用 chooseAvatar，其它端退化为相册选图 */
 function pickAvatar() {
   // #ifdef MP-WEIXIN
   // chooseAvatar 必须由 button open-type 触发，这里只做兜底提示
@@ -95,7 +96,7 @@ function onChooseAvatar(e: any) {
   if (url) localAvatar.value = url
 }
 
-/** 微信授权手机号 */
+/** 手机号快捷登录：getPhoneNumber 组件回调 */
 async function onGetPhoneNumber(e: any) {
   if (bindingPhone.value) return
   const detail = e?.detail || {}
@@ -109,15 +110,15 @@ async function onGetPhoneNumber(e: any) {
     if (detail.errno === 1400001) {
       uni.showModal({
         title: '暂时无法使用',
-        content: '手机号授权次数已达上限，请改用短信验证码绑定',
+        content: '快捷登录次数已达上限，请改用短信验证码绑定',
         showCancel: false,
         success: () => (smsOpen.value = true),
       })
       return
     }
     uni.showModal({
-      title: '手机号授权失败',
-      content: '当前小程序暂不支持微信手机号授权，请改用短信验证码绑定',
+      title: '快捷登录失败',
+      content: '当前暂不支持手机号快捷登录，请改用短信验证码绑定',
       showCancel: false,
       success: () => (smsOpen.value = true),
     })
@@ -129,10 +130,9 @@ async function onGetPhoneNumber(e: any) {
     await user.bindPhoneByWechat(code)
     uni.showToast({ title: '手机号已绑定', icon: 'success' })
   } catch (err) {
-    const msg = err instanceof ApiError ? err.message : '请稍后重试'
     uni.showModal({
       title: '绑定失败',
-      content: msg,
+      content: neutralAuthError(err),
       showCancel: false,
       success: () => (smsOpen.value = true),
     })
@@ -156,7 +156,7 @@ async function onSendCode() {
   } catch (err) {
     uni.showModal({
       title: '发送失败',
-      content: err instanceof ApiError ? err.message : '请稍后重试',
+      content: neutralAuthError(err),
       showCancel: false,
     })
   } finally {
@@ -182,7 +182,7 @@ async function onBindBySms() {
   } catch (err) {
     uni.showModal({
       title: '绑定失败',
-      content: err instanceof ApiError ? err.message : '请稍后重试',
+      content: neutralAuthError(err),
       showCancel: false,
     })
   } finally {
@@ -215,7 +215,7 @@ async function onSave(goNext = true) {
   } catch (err) {
     uni.showModal({
       title: '保存失败',
-      content: err instanceof ApiError ? err.message : '请稍后重试',
+      content: neutralAuthError(err),
       showCancel: false,
     })
   } finally {
@@ -233,7 +233,7 @@ function onSkip() {
   <view class="page">
     <view class="head">
       <view class="title">完善资料</view>
-      <view class="sub">头像和昵称会让服务方更容易认出你，手机号用于上门前联系</view>
+      <view class="sub">头像与昵称可选，手机号用于上门服务前联系；均可点「稍后再说」暂不填写</view>
     </view>
 
     <!-- 头像 -->
@@ -251,7 +251,7 @@ function onSkip() {
         <view v-else class="avatar avatar-empty">点击选择</view>
       </view>
       <!-- #endif -->
-      <view class="row-tip">选择后使用你的微信头像，保存时上传</view>
+      <view class="row-tip">点击选择头像，保存时上传</view>
     </view>
 
     <!-- 昵称 -->
@@ -262,14 +262,14 @@ function onSkip() {
         v-model="nickname"
         class="input"
         type="nickname"
-        placeholder="点击输入，可用微信昵称"
+        placeholder="点击输入昵称"
         maxlength="32"
       />
       <!-- #endif -->
       <!-- #ifndef MP-WEIXIN -->
       <input v-model="nickname" class="input" placeholder="请输入昵称" maxlength="32" />
       <!-- #endif -->
-      <view class="row-tip">键盘上方会提示「使用微信昵称」，点一下即可填入</view>
+      <view class="row-tip">可直接输入昵称，也可使用键盘上方的推荐昵称</view>
     </view>
 
     <!-- 手机号 -->
@@ -281,14 +281,14 @@ function onSkip() {
       <template v-else>
         <!-- #ifdef MP-WEIXIN -->
         <button
-          class="btn-wx"
+          class="btn-quick"
           open-type="getPhoneNumber"
           :disabled="bindingPhone"
           @getphonenumber="onGetPhoneNumber"
         >
-          {{ bindingPhone ? '绑定中…' : '微信授权手机号' }}
+          {{ bindingPhone ? '登录中…' : '手机号快捷登录' }}
         </button>
-        <view class="row-tip">使用你微信绑定的手机号，无需填验证码</view>
+        <view class="row-tip">一键获取本机手机号，无需填写验证码；仅用于上门服务前联系</view>
         <!-- #endif -->
 
         <view v-if="!smsOpen" class="link-row" @tap="smsOpen = true">
@@ -371,7 +371,7 @@ function onSkip() {
   line-height: 1.6;
 }
 
-/* 微信要求 open-type 按钮保持默认可点击，这里把按钮外观重置成图片容器 */
+/* open-type 按钮需保持默认可点击，这里把按钮外观重置成图片容器 */
 .avatar-btn {
   display: flex;
   align-items: center;
@@ -421,7 +421,7 @@ function onSkip() {
   color: var(--text);
 }
 
-.btn-wx {
+.btn-quick {
   width: 100%;
   height: 88rpx;
   line-height: 88rpx;
@@ -433,11 +433,11 @@ function onSkip() {
   border: none;
 }
 
-.btn-wx::after {
+.btn-quick::after {
   border: none;
 }
 
-.btn-wx[disabled] {
+.btn-quick[disabled] {
   opacity: 0.6;
 }
 

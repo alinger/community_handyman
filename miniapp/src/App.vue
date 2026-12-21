@@ -12,9 +12,6 @@ const PUBLIC_PAGES = [
   'pages/scope/index',
 ]
 
-/** 访客可直接浏览的页面：未登录启停时不要把它们踢回登录页 */
-const GUEST_PAGES = ['pages/index/index', 'pages/mine/index', 'pages/doc/index']
-
 /** 服务方侧页面：已经停在这些页时不要再 reLaunch，否则刷新会打断用户 */
 const isProviderPage = (path: string) => path.startsWith('pages/provider/')
 
@@ -56,15 +53,13 @@ onLaunch(async () => {
   // 打开的是公开页：一律不打断。
   if (isPublic) return
 
-  // 访客页（首页/我的/文档）只对「主动选了先逛逛」的用户放行。
+  // 未登录一律进入访客浏览态，不跳转登录页、不弹任何授权。
   //
-  // 首页现在是小程序入口页（pages 数组第一项），冷启动 launchPath 必然是它；
-  // 若这里无条件放行，未登录用户会先看到首页、再被页面的 ensureAuth 弹回登录页，
-  // 视觉上闪一下。所以在 onLaunch 阶段就把「没登录且没选访客」的人送去登录页。
-  const isGuestPage = GUEST_PAGES.some((p) => launchPath.startsWith(p))
-  if (isGuestPage && user.isGuest) return
-
-  uni.reLaunch({ url: '/pages/auth/login' })
+  // 平台规范《关于收集用户手机号码授权登录案例解析和整改建议》：
+  // 用户进入小程序应能先浏览体验功能服务，不得在未展示任何内容时
+  // 通过弹窗或跳转登录页收集手机号；登录由用户在首页自行选择。
+  // 若启动 path 命中需要登录的页面，由页面级 ensureAuth() 守卫单独处理。
+  user.enterGuest()
 })
 </script>
 

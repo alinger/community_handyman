@@ -147,8 +147,8 @@ export const useUserStore = defineStore('user', {
       const code = await new Promise<string>((resolve, reject) => {
         uni.login({
           provider: 'weixin',
-          success: (res) => (res.code ? resolve(res.code) : reject(new Error('未获取到微信授权码'))),
-          fail: () => reject(new Error('当前环境不支持微信授权登录')),
+          success: (res) => (res.code ? resolve(res.code) : reject(new Error('未获取到快捷登录凭证'))),
+          fail: () => reject(new Error('当前环境不支持快捷登录')),
         })
       })
       const s = await apiWechatLogin({ code, ...profile })

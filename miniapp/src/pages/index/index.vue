@@ -110,8 +110,8 @@ function onServiceTap(s: (typeof services)[number]) {
 }
 
 function goCreate(type: string) {
-  // 访客/未登录：先问要不要登录，避免直接跳走打断浏览
-  if (!requireLogin()) return
+  // 预约页是服务介绍与选档位的浏览页，访客可直接进入体验；
+  // 选地址、试算、提交这类涉及个人数据的操作由预约页按需引导登录。
   uni.navigateTo({ url: `/pages/order/create?type=${type}` })
 }
 
@@ -124,7 +124,7 @@ function goMine() {
 }
 
 function goOrders() {
-  uni.reLaunch({ url: '/pages/order/list' })
+  goAuthed('/pages/order/list', '查看我的订单需要登录，是否前往登录？')
 }
 
 /** 汉堡菜单：常用入口侧边抽屉，替代原先的「功能开发中」空提示 */
@@ -142,14 +142,20 @@ function fromMenu(fn: () => void) {
   setTimeout(fn, 160)
 }
 
+/** 菜单里涉及个人数据的入口：先弹窗说明原因，登录后直接回到目标页 */
+function goAuthed(url: string, content: string) {
+  if (!requireLogin(content, url)) return
+  uni.reLaunch({ url })
+}
+
 const menuItems = [
-  { icon: '📋', label: '我的订单', go: () => uni.reLaunch({ url: '/pages/order/list' }) },
-  { icon: '📍', label: '常用地址', go: () => uni.navigateTo({ url: '/pages/address/index' }) },
+  { icon: '📋', label: '我的订单', go: () => goAuthed('/pages/order/list', '查看我的订单需要登录，是否前往登录？') },
+  { icon: '📍', label: '常用地址', go: () => goAuthed('/pages/address/index', '管理常用地址需要登录，是否前往登录？') },
   { icon: '🗺️', label: '服务范围', go: () => uni.navigateTo({ url: '/pages/scope/index' }) },
-  { icon: '⚙️', label: '设置', go: () => uni.navigateTo({ url: '/pages/settings/index' }) },
+  { icon: '⚙️', label: '设置', go: () => goAuthed('/pages/settings/index', '账号设置需要登录，是否前往登录？') },
   { icon: '📄', label: '服务条款', go: () => uni.navigateTo({ url: '/pages/doc/index?type=terms' }) },
   { icon: '🔒', label: '隐私政策', go: () => uni.navigateTo({ url: '/pages/doc/index?type=privacy' }) },
-  { icon: '☎️', label: '联系客服', go: () => uni.showModal({ title: '联系客服', content: '客服电话：021-0000 0000（工作日 9:00-18:00）', showCancel: false }) },
+  { icon: '☎️', label: '联系客服', go: () => uni.showModal({ title: '联系客服', content: '客服电话：13966088440（工作日 9:00-18:00）', showCancel: false }) },
 ]
 </script>
 
@@ -173,7 +179,7 @@ const menuItems = [
 
     <!-- 访客横幅：明确告知当前是浏览模式，并给一个显眼登录入口 -->
     <view v-if="user.isGuest" class="guest-banner" @tap="goLogin">
-      <text class="guest-banner-text">当前为访客模式，登录后可预约服务、查看订单</text>
+      <text class="guest-banner-text">可先浏览服务与价格，提交预约时再登录</text>
       <text class="guest-banner-btn">去登录 ›</text>
     </view>
 

@@ -23,12 +23,18 @@ import {
   type SlotAvailability,
 } from '@/api'
 import { useUserStore } from '@/store/user'
-import { ensureAuth } from '@/utils/auth'
+import { requireLogin } from '@/utils/auth'
 import { nextDays, price, SLOTS, slotTextOf } from '@/utils/format'
 import { ApiError } from '@/utils/request'
 import { startOrderPay } from '@/utils/pay'
 
 const user = useUserStore()
+/**
+ * 访客可进入预约页浏览服务方案、日期时段与价格（这些是公开信息）。
+ * 只放行浏览：所有需要用户身份的接口一律不发，避免 401 触发全局跳登录页；
+ * 选地址、试算、提交时才弹窗说明原因并引导登录。
+ */
+const isGuest = computed(() => user.isGuest)
 
 const dates = nextDays(7)
 /**
@@ -42,6 +48,8 @@ const durationOptions = ref<DogwalkDurationOption[]>(
 
 /** 拉取遛宠时长档位；不阻塞页面渲染 */
 async function loadDogwalkOptions() {
+  // 档位配置接口需登录态；访客用内置分钟档位展示，不发请求
+  if (isGuest.value) return
   try {
     const opts = await dogwalkOptions()
     if (opts.duration_options?.length) {
@@ -201,6 +209,11 @@ const feeLabel = computed(() => (form.serviceType === 'garbage' ? '应付费用'
 const slotAvail = ref<Record<string, SlotAvailability>>({})
 
 async function loadSlotAvail() {
+  // 库存接口需登录态；访客按内置时段列表展示，不查库存、不发请求
+  if (isGuest.value) {
+    slotAvail.value = {}
+    return
+  }
   try {
     const list = await slotAvailability(form.serviceDate, form.serviceType)
     const map: Record<string, SlotAvailability> = {}
@@ -268,15 +281,19 @@ const timeText = computed(() => {
 })
 
 onLoad(async (query) => {
-  if (!ensureAuth()) return
   if (query?.type && ['garbage', 'dogwalk', 'accompany'].includes(query.type)) {
     form.serviceType = query.type as string
   }
-  try {
-    await user.ensureLogin()
-    await Promise.all([user.loadAddresses(), loadCommunities()])
-  } catch (e) {
-    console.warn('[create] 初始化失败', e)
+  // 访客态不做任何会话/个人数据初始化：页面只渲染公开的服务信息。
+  // 这一步很关键 —— 未登录就调 /addresses 等接口会返回 1002，
+  // 请求层 handleUnauthorized() 会直接 reLaunch 登录页，等于又把浏览打断了。
+  if (!isGuest.value) {
+    try {
+      await user.ensureLogin()
+      await Promise.all([user.loadAddresses(), loadCommunities()])
+    } catch (e) {
+      console.warn('[create] 初始化失败', e)
+    }
   }
   await loadAccompanyOptions()
   if (form.serviceType === 'garbage') {
@@ -302,17 +319,21 @@ async function loadGarbageInfo() {
   } catch (e) {
     console.warn('[create] 包月方案加载失败', e)
   }
-  try {
-    const list = await getQuotas()
-    garbageFree.value = list.find((q) => q.service_type === 'garbage')?.remaining || 0
-  } catch (e) {
-    console.warn('[create] 免费次数加载失败', e)
+  // 包月方案本身是公开接口，免费次数余额是个人数据，访客不查
+  if (!isGuest.value) {
+    try {
+      const list = await getQuotas()
+      garbageFree.value = list.find((q) => q.service_type === 'garbage')?.remaining || 0
+    } catch (e) {
+      console.warn('[create] 免费次数加载失败', e)
+    }
   }
   // 默认选包月；单次随时可买，有赠送次数时自动抵扣
 }
 
 /** 医院与陪诊计价档位都从后台拉取，用户只能选、不能自由输入 */
 async function loadAccompanyOptions() {
+  if (isGuest.value) return
   try {
     const opts = await accompanyOptions()
     hospitals.value = opts.hospitals || []
@@ -433,6 +454,12 @@ function buildPayload(): CreateOrderPayload | null {
 }
 
 async function refreshPreview() {
+  // 费用试算会带 address_id，属于用户相关数据：访客态不发请求，只给浏览提示
+  if (isGuest.value) {
+    preview.value = null
+    previewError.value = '登录后可查看应付金额'
+    return
+  }
   if (!user.currentAddress) {
     preview.value = null
     previewError.value = '请先添加服务地址'
@@ -451,6 +478,7 @@ async function refreshPreview() {
 
 /** 加载后台配置的小区列表，供地址表单点选 */
 async function loadCommunities() {
+  if (isGuest.value) return
   try {
     communities.value = await listCommunities()
   } catch (e) {
@@ -459,6 +487,11 @@ async function loadCommunities() {
 }
 
 function chooseAddress() {
+  // 地址是这个用户的数据，也是下单的必要前提：到这一步才引导登录
+  if (isGuest.value) {
+    requireLogin('选择或添加服务地址需要登录，是否前往登录？')
+    return
+  }
   if (!user.hasAddress) {
     openAddressAdd()
     return
@@ -478,6 +511,10 @@ function selectAddress(id: number) {
  * 与编辑彻底分开，避免靠"有没有传 id"猜意图导致点新增却弹出编辑。
  */
 function openAddressAdd() {
+  if (isGuest.value) {
+    requireLogin('添加服务地址需要登录，是否前往登录？')
+    return
+  }
   editingAddressId.value = 0
   addressForm.community = ''
   addressForm.house_no = ''
@@ -493,6 +530,10 @@ function openAddressAdd() {
  * 模板里若写 `@tap="openAddressEdit"` 会把事件对象当 id 传入，这里用 typeof 兜底。
  */
 function openAddressEdit(id?: number) {
+  if (isGuest.value) {
+    requireLogin('编辑服务地址需要登录，是否前往登录？')
+    return
+  }
   if (typeof id !== 'number') {
     openAddressAdd()
     return
@@ -539,6 +580,7 @@ function pickCommunity(name: string) {
 
 /** 输入门牌后即时校验范围，避免保存时才被后端拒绝 */
 async function onAddressCheck() {
+  if (isGuest.value) return
   if (!addressForm.community || !addressForm.house_no) {
     addressCheckMsg.value = null
     return
@@ -558,6 +600,7 @@ async function onAddressCheck() {
 }
 
 async function saveAddress() {
+  if (isGuest.value) return
   if (addressSaving.value) return
   if (!addressForm.community || !addressForm.house_no) {
     uni.showToast({ title: '请选择小区并填写门牌号', icon: 'none' })
@@ -597,6 +640,12 @@ function onConfirmTime(payload: { date: string; slot: string }) {
 
 async function submit() {
   if (submitting.value) return
+  // 提交订单是真正的用户关联操作，这里才弹窗；弹窗给「再逛逛」退路，
+  // 登录后 redirect 会带回本页（含 type 参数），用户不用重新选一遍服务。
+  if (isGuest.value) {
+    requireLogin('提交预约需要登录，是否前往登录？')
+    return
+  }
   if (!user.currentAddress) {
     uni.showToast({ title: '请先添加地址', icon: 'none' })
     return
@@ -682,7 +731,7 @@ async function startPay(orderNo: string) {
       </view>
       <view class="f-value" :class="{ placeholder: !addressText }" @tap="chooseAddress">
         <view class="pin" />
-        <text class="f-text">{{ addressText || '请选择服务地址' }}</text>
+        <text class="f-text">{{ addressText || (isGuest ? '登录后选择服务地址' : '请选择服务地址') }}</text>
         <text class="chev">›</text>
       </view>
       <view v-if="addressContact" class="addr-contact">
@@ -915,7 +964,7 @@ async function startPay(orderNo: string) {
           {{ preview ? price(preview.total) : '--' }}
         </text>
       </view>
-      <view class="fee-note">按当前所选项目计算，最终以订单为准</view>
+      <view class="fee-note">{{ isGuest ? '登录后可查看应付金额，最终以订单为准' : '按当前所选项目计算，最终以订单为准' }}</view>
       <view v-if="preview?.items?.length" class="fee-items">
         <view v-for="(it, i) in preview.items" :key="i" class="fee-item">
           <text>{{ it.name }}<text v-if="it.note" class="fee-item-note">（{{ it.note }}）</text></text>
@@ -928,9 +977,9 @@ async function startPay(orderNo: string) {
     <!-- 提交 -->
     <view class="submit-wrap">
       <view class="btn-primary" :class="{ 'is-disabled': submitting }" @tap="submit">
-        {{ submitting ? '提交中…' : '预约服务' }}
+        {{ submitting ? '提交中…' : (isGuest ? '登录后提交预约' : '预约服务') }}
       </view>
-      <view class="foot-note">提交后可在「订单」中查看服务进度</view>
+      <view class="foot-note">{{ isGuest ? '可先浏览服务方案与时段，登录后再提交' : '提交后可在「订单」中查看服务进度' }}</view>
     </view>
 
     <!-- 服务地址选择弹层：比系统 actionSheet 展示更多信息 -->
@@ -1036,6 +1085,7 @@ async function startPay(orderNo: string) {
       :slot="form.slotCode"
       :service-type="form.serviceType"
       :date-only="isGarbageMonthly"
+      :guest="isGuest"
       @confirm="onConfirmTime"
     />
   </view>

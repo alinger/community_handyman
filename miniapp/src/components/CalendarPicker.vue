@@ -17,6 +17,8 @@ const props = defineProps<{
   slot: string
   /** 只选日期，不选时段（包月订单用：时段由后端固定为默认取件时间） */
   dateOnly?: boolean
+  /** 访客浏览态：不查库存接口，用内置时段展示，避免 401 打断浏览 */
+  guest?: boolean
   serviceType: string
 }>()
 
@@ -142,7 +144,10 @@ const avail = ref<Record<string, SlotAvailability>>({})
 
 async function loadAvail() {
   const date = pickedDate.value
-  if (!date) return
+  if (!date || props.guest) {
+    avail.value = {}
+    return
+  }
   try {
     const list = await slotAvailability(date, props.serviceType)
     const map: Record<string, SlotAvailability> = {}

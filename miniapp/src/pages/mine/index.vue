@@ -175,11 +175,6 @@ function goDoc(type: 'terms' | 'privacy' | 'about') {
   uni.navigateTo({ url: `/pages/doc/index?type=${type}` })
 }
 
-/** 服务方认证申请/查看状态 */
-function goProviderApply() {
-  uni.navigateTo({ url: '/pages/provider/apply' })
-}
-
 /** 已认证服务方的工作台 */
 function goProviderWork() {
   uni.reLaunch({ url: '/pages/provider/tasks' })
@@ -230,9 +225,6 @@ function onSwitchView() {
             <text class="pill-swap">⇅</text>
             <text class="pill-text">{{ user.isProviderView ? '切为住户' : '切为服务方' }}</text>
           </view>
-          <view v-else class="role-pill ghost" @tap.stop="goProviderApply">
-            <text class="pill-text">认证服务方</text>
-          </view>
         </view>
         <view class="uid">
           ID {{ user.userId || '-' }}
@@ -265,18 +257,11 @@ function onSwitchView() {
           <text class="chev">›</text>
         </view>
       </view>
-      <!-- 认证通过后可在服务方视角直接进工作台；未认证走申请 -->
+      <!-- 服务方由后台指定，小程序不开放申请；仅已是服务方的账号显示工作台入口 -->
       <view v-if="user.isProvider" class="menu-item" @tap="goProviderWork">
         <text>服务方工作台</text>
         <view class="menu-right">
           <text class="menu-value">已认证</text>
-          <text class="chev">›</text>
-        </view>
-      </view>
-      <view v-else class="menu-item" @tap="goProviderApply">
-        <text>成为服务方</text>
-        <view class="menu-right">
-          <text class="menu-value">认证后接单</text>
           <text class="chev">›</text>
         </view>
       </view>
@@ -435,16 +420,6 @@ function onSwitchView() {
 }
 
 /* 未认证：虚线弱化，提示可去认证 */
-.role-pill.ghost {
-  background: #fff;
-  border: 1rpx dashed #cfd8d6;
-}
-
-.role-pill.ghost .pill-text {
-  color: var(--text-sub);
-  font-weight: 400;
-}
-
 .uid {
   font-size: 23rpx;
   color: var(--text-light);

@@ -129,26 +129,20 @@ export interface Order {
 }
 
 /**
- * 月卡今日进度。
- * 月卡订单跑满 30 天，status 一直停在「已受理」，
- * 所以「今天上门没有」只能看这个对象，不能看 order.status。
+ * 月卡服务进度：按日期自动推算，没有每日打卡/核销。
+ * 服务期结束后由后台定时任务自动把订单置为已完成。
  */
 export interface MonthlyProgress {
   /** 服务端认定的今天，不要用本机时间自己算 */
   today: string
   start_date: string
   end_date: string
+  /** 已服务天数（含今天）/ 服务期总天数 */
   used: number
   total: number
-  /** 今天是否已点「出发上门」（人到了） */
-  today_done: boolean
-  today_at?: string
-  /** 今天这趟是否已点「完成服务」；打卡只证明人到了，袋子提走没有看这个 */
-  today_finished: boolean
-  today_finished_at?: string
-  /** 今天是否在服务期内，false 时不能打卡 */
+  /** 今天是否在服务期内 */
   in_period: boolean
-  /** 服务期已结束，可以提交完成结算 */
+  /** 服务期已结束 */
   ended: boolean
 }
 
@@ -227,12 +221,7 @@ export interface MonthlySummary {
   remaining: number
   start_date: string
   end_date: string
-  redemptions: { id: number; service_date: string; remark: string; finished_at?: string }[]
   today: string
-  today_done: boolean
-  today_at?: string
-  today_finished: boolean
-  today_finished_at?: string
   in_period: boolean
   ended: boolean
 }
@@ -787,28 +776,6 @@ export function advanceOrder(orderNo: string, node: string) {
     url: `/api/v1/provider/orders/${orderNo}/advance`,
     method: 'POST',
     data: { node },
-    loading: true,
-  })
-}
-
-/** 月卡今日打卡：服务方上门当天点一次，返回最新进度 */
-export function providerMonthlyRedeem(orderNo: string) {
-  return request<MonthlyProgress>({
-    url: `/api/v1/provider/orders/${orderNo}/monthly/redeem`,
-    method: 'POST',
-    loading: true,
-  })
-}
-
-/**
- * 月卡本趟完成（「完成服务」）。
- * 与打卡分开：打卡记「人到了」，这一步才把今天这一趟收尾，
- * 收尾后卡片才会从待服务挪到已完成。
- */
-export function providerMonthlyFinish(orderNo: string) {
-  return request<MonthlyProgress>({
-    url: `/api/v1/provider/orders/${orderNo}/monthly/finish`,
-    method: 'POST',
     loading: true,
   })
 }

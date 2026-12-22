@@ -2,6 +2,8 @@
 package handler
 
 import (
+	"log/slog"
+	"net/http"
 	"strconv"
 	"strings"
 	"time"
@@ -569,6 +571,30 @@ func (a *API) SandboxPayCallback(c *gin.Context) {
 // 幂等靠流水号唯一索引，金额校验在 PaymentService，渠道由配置决定，路由只负责收包。
 func (a *API) WeChatPayCallback(c *gin.Context) {
 	a.SandboxPayCallback(c)
+}
+
+// WeChatRefundCallback 微信退款结果回调。
+// 验签与解密在 Gateway.VerifyRefundNotify 内完成；落账幂等由退款单状态条件流转保证。
+// 微信要求成功时返回 2xx，失败返回非 2xx 并带 {"code":"FAIL"}，渠道会按退避策略重推。
+func (a *API) WeChatRefundCallback(c *gin.Context) {
+	body, err := c.GetRawData()
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"code": "FAIL", "message": "读取回调报文失败"})
+		return
+	}
+	if err := a.Refund.HandleRefundNotify(c.Request.Context(), c.Request.Header, body); err != nil {
+		slog.Warn("处理微信退款回调失败", "err", err)
+		status := http.StatusInternalServerError
+		if be, ok := errs.As(err); ok {
+			status = errs.HTTPStatus(be.Code)
+		}
+		if status < 400 {
+			status = http.StatusInternalServerError
+		}
+		c.JSON(status, gin.H{"code": "FAIL", "message": "处理失败"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"code": "SUCCESS", "message": "成功"})
 }
 
 // ---------- 个人信息（设置页） ----------

@@ -73,44 +73,6 @@ func (a *API) MyOrders(c *gin.Context) {
 	response.Page(c, out, total, page, size)
 }
 
-// ProviderMonthlyRedeem 服务方打卡「今日已服务」。
-// @Summary      月卡今日打卡
-// @Description  包月代倒垃圾按天核销；同一天重复打卡返回 2003，不在服务期内返回 1001
-// @Tags         服务方
-// @Produce      json
-// @Param        orderNo  path  string  true  "订单号"
-// @Success      200  {object}  response.Body  "data 为 dto.MonthlyProgress"
-// @Security     UserID
-// @Router       /api/v1/provider/orders/{orderNo}/monthly/redeem [post]
-func (a *API) ProviderMonthlyRedeem(c *gin.Context) {
-	p, err := a.Monthly.ProviderRedeem(c.Request.Context(),
-		middleware.CurrentUserID(c), c.Param("orderNo"))
-	if err != nil {
-		response.Fail(c, err)
-		return
-	}
-	response.OK(c, p)
-}
-
-// ProviderMonthlyFinish 服务方收尾今天这一趟（「完成服务」）。
-// @Summary      月卡本趟完成
-// @Description  打卡之后才能点；同一天重复完成返回 2003，未打卡返回 2003
-// @Tags         服务方
-// @Produce      json
-// @Param        orderNo  path  string  true  "订单号"
-// @Success      200  {object}  response.Body  "data 为 dto.MonthlyProgress"
-// @Security     UserID
-// @Router       /api/v1/provider/orders/{orderNo}/monthly/finish [post]
-func (a *API) ProviderMonthlyFinish(c *gin.Context) {
-	p, err := a.Monthly.ProviderFinish(c.Request.Context(),
-		middleware.CurrentUserID(c), c.Param("orderNo"))
-	if err != nil {
-		response.Fail(c, err)
-		return
-	}
-	response.OK(c, p)
-}
-
 // AcceptOrder 接单。
 // @Summary      接单
 // @Description  条件更新，先到先得；已被接单返回 2003

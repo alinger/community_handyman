@@ -123,32 +123,23 @@ type OrderResp struct {
 	// 时间变更会直接改掉卡片上的日期，没有这条提示服务方要逐单点进详情才发现。
 	RescheduleNotice *RescheduleInfo `json:"reschedule_notice,omitempty"`
 
-	// Monthly 月卡（包月代倒垃圾）的今日进度，仅 plan=monthly 的订单填充。
-	// 一张月卡订单跑满 30 天，状态字段永远停在「已受理」，
-	// 单看 status 无法回答「今天到底上没上门」，所以单独下发这一块。
+	// Monthly 月卡（包月代倒垃圾）的服务进度，仅 plan=monthly 的订单填充。
+	// 一张月卡订单跑满 30 天，状态字段停在「已受理」，进度按日期单独下发。
 	Monthly *MonthlyProgress `json:"monthly,omitempty"`
 }
 
-// MonthlyProgress 月卡今日进度。
+// MonthlyProgress 月卡服务进度，按日期自动推算，没有人工打卡/核销。
 type MonthlyProgress struct {
-	// Today 服务端认定的今天（按服务器时区），前端不要用本机时间自己算，
-	// 否则跨时区/跨零点时「今天」会和打卡记录对不上。
+	// Today 服务端认定的今天（按服务器时区），前端不要用本机时间自己算
 	Today     string `json:"today"`
 	StartDate string `json:"start_date"`
 	EndDate   string `json:"end_date"`
-	// Used / Total 已核销天数 / 服务期总天数
+	// Used / Total 已服务天数（含今天）/ 服务期总天数
 	Used  int `json:"used"`
 	Total int `json:"total"`
-	// TodayDone 今天是否已打卡；TodayAt 是打卡时间（未打卡为空）
-	TodayDone bool       `json:"today_done"`
-	TodayAt   *time.Time `json:"today_at,omitempty"`
-	// TodayFinished 今天这趟是否已点过「完成服务」。
-	// 打卡只证明人到了，袋子提走没有要看这个：两者都真才算今天这一趟跑完。
-	TodayFinished   bool       `json:"today_finished"`
-	TodayFinishedAt *time.Time `json:"today_finished_at,omitempty"`
-	// InPeriod 今天是否落在服务期内（含首尾），false 时不允许打卡
+	// InPeriod 今天是否落在服务期内（含首尾）
 	InPeriod bool `json:"in_period"`
-	// Ended 服务期已结束：此时才允许把整张月卡提交「完成服务」结算
+	// Ended 服务期已结束，订单由系统自动完成
 	Ended bool `json:"ended"`
 }
 

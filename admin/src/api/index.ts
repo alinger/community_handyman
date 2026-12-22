@@ -248,8 +248,6 @@ export const refund = (orderNo: string, amount: number, reason: string) =>
     amount,
     reason,
   })
-export const redeem = (orderNo: string, date: string, remark: string) =>
-  request<unknown>(`/api/admin/orders/${orderNo}/redeem`, 'POST', { date, remark })
 export const quote = (orderNo: string, amount: number, durationMin: number, note: string) =>
   request<unknown>(`/api/admin/orders/${orderNo}/quote`, 'POST', {
     amount,
@@ -368,25 +366,7 @@ export const setUserRole = (id: number, role: 'user' | 'provider') =>
 export const setUserStatus = (id: number, status: 0 | 1) =>
   request<{ id: number; status: number }>(`/api/admin/users/${id}/status`, 'PATCH', { status })
 
-// ---------- 月卡核销 / 区域编辑 / 时段复制 / 导出 ----------
-
-export interface AdminRedemption {
-  id: number
-  order_no: string
-  service_date: string
-  start_date?: string
-  end_date?: string
-  operator_id: number
-  remark: string
-  created_at: string
-}
-export const listRedemptions = (q: { date?: string; page?: number; size?: number }) => {
-  const p = new URLSearchParams()
-  Object.entries(q).forEach(([k, v]) => {
-    if (v !== undefined && v !== '') p.set(k, String(v))
-  })
-  return request<PageData<AdminRedemption>>(`/api/admin/redemptions?${p.toString()}`)
-}
+// ---------- 区域编辑 / 时段复制 / 导出 ----------
 
 export const updateArea = (
   id: number,

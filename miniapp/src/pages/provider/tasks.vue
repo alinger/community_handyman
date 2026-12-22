@@ -10,8 +10,6 @@ import {
   advanceOrder,
   ackProviderReschedule,
   providerIncome,
-  providerMonthlyFinish,
-  providerMonthlyRedeem,
   providerMyOrders,
   providerOpenOrders,
   providerReschedule,
@@ -184,30 +182,25 @@ function slotLabel(code: string): string {
  * 所以卡片上的「今天上门没有」不能看 status，只能看后端下发的 monthly。
  */
 
-/** 月卡今日状态色调，决定卡片上那条提示的颜色与动作 */
+/** 月卡状态色调：服务期内一律「服务中」，没有每日打卡，按日期自动推算 */
 function monthlyTone(o: Order): string {
   const m = o.monthly
   if (!m) return ''
-  // 订单已经提交确认/完成：服务期内的「今天」不再有意义，一律走灰色
   if (o.status === 'pending_confirm' || o.status === 'completed') return 'ended'
   if (m.ended) return 'ended'
   if (!m.in_period) return 'out'
-  if (m.today_finished) return 'done'
-  // 到了门口但还没点完成：介于「待上门」与「已服务」之间的中间态，用蓝色区分开，
-  // 免得服务方以为这趟已经收尾、掉头就走。
-  return m.today_done ? 'doing' : 'todo'
+  return 'doing'
 }
 
-/** 卡片右上角那一眼：月卡说今天完成没有，比「已受理」有信息量得多 */
+/** 卡片右上角：服务期内是「服务中」，到期后由系统自动完成 */
 function monthlyHead(o: Order): string {
   const m = o.monthly
   if (!m) return ''
   if (o.status === 'pending_confirm') return '待住户确认'
   if (o.status === 'completed') return '服务已完成'
-  if (m.ended) return '待结算'
-  if (!m.in_period) return '未在服务期'
-  if (m.today_finished) return '今日已服务'
-  return m.today_done ? '服务中' : '今日待上门'
+  if (m.ended) return '已到期'
+  if (!m.in_period) return '未开始'
+  return '服务中'
 }
 
 function monthlyText(o: Order): string {
@@ -215,15 +208,9 @@ function monthlyText(o: Order): string {
   if (!m) return ''
   if (o.status === 'pending_confirm') return '服务已提交，等住户确认'
   if (o.status === 'completed') return '本期服务已结束'
-  if (m.ended) return '服务期已结束，可提交完成'
-  if (!m.in_period) return '今天不在服务期内'
-  if (!m.today_done) return '今天还没上门'
-  const at = clockOf(m.today_at)
-  if (m.today_finished) {
-    const done = clockOf(m.today_finished_at) || at
-    return done ? `今日已服务 ${done}` : '今日已服务'
-  }
-  return at ? `服务中，${at} 上门` : '服务中，还没点完成服务'
+  if (m.ended) return '服务期已结束，系统将自动完成'
+  if (!m.in_period) return '服务期还没开始'
+  return '服务期内，每天按时上门即可，无需打卡'
 }
 
 /** 已服务天数与到期日：月卡要跟着走 30 天，随时能看出还剩多少 */
@@ -246,78 +233,6 @@ function shortDate(d: string): string {
   return d.slice(5).replace('-', '/')
 }
 
-/** 打卡时间只显示时分：服务方只关心今天几点上的门 */
-function clockOf(iso?: string): string {
-  if (!iso) return ''
-  const d = new Date(iso)
-  if (Number.isNaN(d.getTime())) return ''
-  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
-}
-
-/** 订单已走到「等住户确认/已完成」：服务方这边不该再出现打卡或结算按钮 */
-function isClosed(o: Order): boolean {
-  return o.status === 'completed' || o.status === 'pending_confirm'
-}
-
-/** 月卡今天还能不能打卡：订单没终结、今天在服务期内、且今天还没打过 */
-function canRedeem(o: Order): boolean {
-  const m = o.monthly
-  if (!m || isClosed(o)) return false
-  return m.in_period && !m.today_done
-}
-
-/**
- * 月卡今天这趟还要不要收尾。
- * 打卡只证明人到了，袋子提走没有得再点一下「完成服务」——
- * 少了这一步，服务方点完「出发上门」当天就算服务完成，住户也立刻看到「今日已服务」。
- */
-function canFinishMonthly(o: Order): boolean {
-  const m = o.monthly
-  if (!m || isClosed(o)) return false
-  return m.in_period && m.today_done && !m.today_finished
-}
-
-/** 今天这一趟已经收尾。包月看当天的核销记录，不看 status——它一直停在已受理 */
-function servedToday(o: Order): boolean {
-  return !!o.monthly?.today_finished && !isClosed(o)
-}
-
-/**
- * 今天已经上过门（打过卡）。
- * 「无法接单」用它而不是 servedToday：人都到门口了还能点拒单说不通，
- * 哪怕这趟还没点完成服务。
- */
-function arrivedToday(o: Order): boolean {
-  return !!o.monthly?.today_done && !isClosed(o)
-}
-
-const redeeming = ref('')
-
-/**
- * 月卡今日打卡（「出发上门」）。
- * 打完卡这一趟就进入「服务中」：人已经到了，等着把袋子提走后点「完成服务」。
- * 卡片会从「待服务」挪走，所以顺手切到「服务中」——不切的话服务方看着卡片
- * 凭空消失，还得自己猜去哪了。跨天没有核销记录时自动回到「待服务」。
- */
-async function onRedeem(o: Order) {
-  if (redeeming.value || o.monthly?.today_done) return
-  redeeming.value = o.order_no
-  try {
-    await providerMonthlyRedeem(o.order_no)
-    activeTab.value = 'processing'
-    uni.showToast({ title: '已进入服务中', icon: 'success' })
-    await Promise.all([reload(), loadCounts()])
-  } catch (e) {
-    uni.showModal({
-      title: '打卡失败',
-      content: e instanceof ApiError ? e.message : '请稍后重试',
-      showCancel: false,
-    })
-  } finally {
-    redeeming.value = ''
-  }
-}
-
 /**
  * 按当前状态给出合法的推进动作。
  * 后端 CanTransit 是白名单，这里只展示界面入口，
@@ -329,16 +244,8 @@ async function onRedeem(o: Order) {
  */
 function actions(o: Order): { node: string; label: string; primary: boolean }[] {
   const acts: { node: string; label: string; primary: boolean }[] = []
-  // 月卡服务期内不给「出发上门/开始服务」：点一下就推进节点会让月卡提前跑完。
-  // 服务期结束后才给一个「提交完成」，一次把订单推到待确认结算。
-  if (o.monthly) {
-    // 已完成/待确认的月卡不再给结算入口，否则会重复提交被后端拦住
-    const closed = o.status === 'completed' || o.status === 'pending_confirm'
-    if (o.monthly.ended && !closed) {
-      acts.push({ node: 'monthly_finish', label: '提交完成', primary: true })
-    }
-    return acts
-  }
+  // 月卡不走节点推进：服务期内每天上门即可，不用打卡；服务期结束后系统自动完成并入账。
+  if (o.monthly) return acts
   // 垃圾代倒：一次上门就结束。点「出发上门」直接进服务中，
   // 到了再点「完成服务」就是终态——袋子提走这单就完了，没有「住户验收」这一步。
   // 遛宠/陪诊仍要两步：它们有送回宠物、陪诊交接，住户得看一眼再确认。
@@ -399,15 +306,13 @@ async function confirmReject(reason: string) {
 /**
  * 完成服务前先弹一层（可选留一张服务凭证），再由 confirmFinish 真正落库。
  *
- * 四种单都走这里：
+ * 三种单都走这里：
  * - 单次垃圾单：推进到 completed（终态，住户不再确认）
  * - 遛宠单：推进到 pending_confirm，住户看完服务记录再确认
- * - 月卡当日：给当天核销记录盖完成时间（订单状态不变，卡片从待服务挪到已完成）
- * - 月卡到期结算：仍走「提交完成」三步，不经过这里
  * 照片在这一层是因为：垃圾完成即终态，这张照片是唯一的现场留证；
  * 遛宠送回宠物同样人在现场，此刻不拍，之后再补传十有八九没人做。
  */
-type FinishTarget = { no: string; monthly: boolean; node: string; service: 'garbage' | 'dogwalk' }
+type FinishTarget = { no: string; node: string; service: 'garbage' | 'dogwalk' }
 const finishTarget = ref<FinishTarget | null>(null)
 
 /** 弹层句柄：失败时把已上传成功的从待传列表移除，重试只传剩下的，不会重复上传 */
@@ -426,11 +331,7 @@ async function confirmFinish(photos: string[]) {
       await uploadRecord(t.no, p, 'photo', false, 'finish')
       done++
     }
-    if (t.monthly) {
-      await providerMonthlyFinish(t.no)
-    } else {
-      await advanceOrder(t.no, t.node)
-    }
+    await advanceOrder(t.no, t.node)
     finishTarget.value = null
     // 遛宠完成进的是「待住户确认」，不是终态，toast 要说清下一步在哪
     uni.showToast({
@@ -454,12 +355,6 @@ async function confirmFinish(photos: string[]) {
   } finally {
     acting.value = false
   }
-}
-
-/** 月卡「完成服务」：收尾今天这一趟，不影响服务期与剩余天数 */
-function onFinishMonthly(o: Order) {
-  if (acting.value) return
-  finishTarget.value = { no: o.order_no, monthly: true, node: '', service: 'garbage' }
 }
 
 /**
@@ -502,7 +397,7 @@ async function onAdvance(o: Order, node: string) {
   // 垃圾单直接完成前先给拍照位；跳过这层等于放弃唯一的现场留证
   if (node === 'completed' && o.service_type === 'garbage') {
     if (acting.value) return
-    finishTarget.value = { no: o.order_no, monthly: false, node: 'completed', service: 'garbage' }
+    finishTarget.value = { no: o.order_no, node: 'completed', service: 'garbage' }
     return
   }
   // 遛宠完成服务：弹层支持上传服务凭证（送回宠物的照片）
@@ -510,7 +405,6 @@ async function onAdvance(o: Order, node: string) {
     if (acting.value) return
     finishTarget.value = {
       no: o.order_no,
-      monthly: false,
       node: 'pending_confirm',
       service: 'dogwalk',
     }
@@ -525,17 +419,7 @@ async function onAdvance(o: Order, node: string) {
   if (acting.value) return
   acting.value = true
   try {
-    if (node === 'monthly_finish') {
-      // 状态机里 accepted 不能直接到 pending_confirm，月卡跑满 30 天后
-      // 让服务方连点「出发→开始→完成」三步毫无意义，这里一次点完；
-      // 第一步成功后即使第二步失败，订单停在「服务中」，再点一次就能继续。
-      if (o.status !== 'in_service' && o.status !== 'pending_confirm') {
-        await advanceOrder(o.order_no, 'in_service')
-      }
-      await advanceOrder(o.order_no, 'pending_confirm')
-    } else {
-      await advanceOrder(o.order_no, node)
-    }
+    await advanceOrder(o.order_no, node)
     uni.showToast({ title: '已更新', icon: 'success' })
     await Promise.all([reload(), loadCounts()])
   } catch (e) {
@@ -712,15 +596,14 @@ async function confirmReschedule(payload: { date: string; slot: string; reason: 
             <text class="service">{{ SERVICE_LABEL[o.service_type] }}</text>
             <text v-if="o.plan === 'monthly'" class="badge">包月</text>
           </view>
-          <!-- 月卡的订单状态永远是「已受理」，放在这里没有信息量，
-               换成今天到底上门没有——这才是服务方每天要看的那一眼 -->
+          <!-- 月卡的订单状态一直是「已受理」，这里改显示服务期状态 -->
           <text v-if="o.monthly" class="status" :class="'m-' + monthlyTone(o)">
             {{ monthlyHead(o) }}
           </text>
           <text v-else class="status" :class="o.status">{{ o.status_label }}</text>
         </view>
 
-        <!-- 月卡：一张单跑 30 天，单独一条状态带说清今天完成没有 + 走到第几天 -->
+        <!-- 月卡：一张单跑 30 天，一条状态带说清服务期与走到第几天 -->
         <view v-if="o.monthly" class="m-strip" :class="monthlyTone(o)">
           <view class="m-top">
             <view class="m-left">
@@ -755,9 +638,8 @@ async function confirmReschedule(payload: { date: string; slot: string; reason: 
         <view class="actions">
           <view class="action detail" @tap.stop="goDetail(o.order_no)">任务详情 ›</view>
           <view class="actions-right">
-            <!-- 今天这趟已经服务完就不再给「无法接单」：人都上过门了，按钮还挂着只会点出 2003 -->
             <view
-              v-if="o.status === 'accepted' && !arrivedToday(o)"
+              v-if="o.status === 'accepted'"
               class="action"
               @tap.stop="onReject(o)"
             >
@@ -770,27 +652,6 @@ async function confirmReschedule(payload: { date: string; slot: string; reason: 
               @tap.stop="openReschedule(o)"
             >
               改期
-            </view>
-            <!-- 月卡服务期内的主操作分两段：先「出发上门」记录人到门口，再「完成服务」收尾 -->
-            <view
-              v-if="canRedeem(o)"
-              class="action primary"
-              @tap.stop="onRedeem(o)"
-            >
-              {{ redeeming === o.order_no ? '记录中…' : '出发上门' }}
-            </view>
-            <view
-              v-else-if="canFinishMonthly(o)"
-              class="action primary"
-              @tap.stop="onFinishMonthly(o)"
-            >
-              完成服务
-            </view>
-            <view
-              v-else-if="servedToday(o)"
-              class="action done"
-            >
-              今日已服务
             </view>
             <view
               v-for="a in actions(o)"

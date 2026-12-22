@@ -42,9 +42,11 @@ func (Refund) TableName() string { return "refunds" }
 
 // 退款单状态。
 const (
-	RefundPending = "pending"
-	RefundSuccess = "success"
-	RefundFailed  = "failed"
+	RefundPending = "pending" // 已落单，尚未得到渠道答复
+	// RefundProcessing 渠道已受理、尚未到账，最终结果以退款回调为准。
+	RefundProcessing = "processing"
+	RefundSuccess    = "success"
+	RefundFailed     = "failed"
 )
 
 // AdminUser 后台账号。password_hash 用 bcrypt，永不出现在 JSON 响应中。

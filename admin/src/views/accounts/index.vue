@@ -101,7 +101,7 @@ const fmt = (s: string) => s.replace('T', ' ').slice(0, 19)
       <span class="title">后台账号</span>
       <el-button type="primary" @click="openAdd">＋ 新建账号</el-button>
     </div>
-    <div class="note">operator 角色可做日常运营（派单/核销/改价），admin 角色额外可退款、取消改期与管理账号。密码 bcrypt 存储，不可查看只能重置。</div>
+    <div class="note">operator 角色可做日常运营（派单/改价），admin 角色额外可退款、取消改期与管理账号。密码 bcrypt 存储，不可查看只能重置。</div>
 
     <el-table v-loading="loading" :data="rows" border stripe>
       <el-table-column prop="id" label="ID" width="70" />

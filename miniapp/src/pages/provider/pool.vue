@@ -70,7 +70,7 @@ async function onAccept(o: Order) {
     // 否则服务方按单次的心态接下，第二天才发现还有 29 天
     const content =
       o.plan === 'monthly'
-        ? `${SERVICE_LABEL[o.service_type]} · 包月至 ${shortDate(o.monthly_end || o.service_date)}，每天需上门，当天在任务列表打卡`
+        ? `${SERVICE_LABEL[o.service_type]} · 包月至 ${shortDate(o.monthly_end || o.service_date)}，每天按时上门，无需打卡，到期系统自动结算`
         : `${SERVICE_LABEL[o.service_type]} · ${friendlyDate(o.service_date)}，请在任务列表查看`
     uni.showModal({
       title: '接单成功',

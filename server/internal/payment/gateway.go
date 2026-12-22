@@ -43,11 +43,32 @@ type RefundRequest struct {
 	Reason      string
 }
 
+// 退款渠道状态（归一化）。
+const (
+	RefundStatusSuccess    = "success"    // 已到账
+	RefundStatusProcessing = "processing" // 渠道已受理，最终结果以回调为准
+	RefundStatusFailed     = "failed"     // 退款关闭或异常
+)
+
 // RefundResult 退款结果。
 type RefundResult struct {
 	RefundID    string
 	OutRefundNo string
-	Success     bool
+	// Success 为真表示渠道已受理（成功或处理中），失败（关闭/异常）为假。
+	Success bool
+	// Status 归一化状态：success / processing / failed。
+	Status string
+}
+
+// RefundNotify 是归一化后的退款回调。
+type RefundNotify struct {
+	OutRefundNo string
+	RefundID    string
+	OutTradeNo  string
+	Amount      int64
+	// Status 归一化状态：success / failed（回调只会给终态）。
+	Status string
+	Raw    []byte
 }
 
 // Gateway 是支付渠道抽象。
@@ -60,4 +81,6 @@ type Gateway interface {
 	VerifyNotify(ctx context.Context, header http.Header, body []byte) (*Notify, error)
 	// Refund 发起退款。
 	Refund(ctx context.Context, req RefundRequest) (RefundResult, error)
+	// VerifyRefundNotify 验签并解析退款回调。验签失败必须返回错误。
+	VerifyRefundNotify(ctx context.Context, header http.Header, body []byte) (*RefundNotify, error)
 }

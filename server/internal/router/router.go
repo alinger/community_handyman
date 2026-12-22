@@ -33,7 +33,8 @@ const (
 
 // Deps 暴露给调用方（main）使用的后台任务依赖。
 type Deps struct {
-	Order *service.OrderService
+	Order   *service.OrderService
+	Monthly *service.MonthlyService
 	SMS   *service.SmsService
 }
 
@@ -77,7 +78,6 @@ func New(cfg *config.Config, db *gorm.DB, gw payment.Gateway, store storage.Stor
 	recordRepo := repository.NewRecordRepo(db)
 	adminRepo := repository.NewAdminUserRepo(db)
 	quoteRepo := repository.NewQuoteRepo(db)
-	redemptionRepo := repository.NewRedemptionRepo(db)
 	providerAppRepo := repository.NewProviderAppRepo(db)
 	smsRepo := repository.NewSmsRepo(db)
 	quotaRepo := repository.NewQuotaRepo(db)
@@ -116,7 +116,7 @@ func New(cfg *config.Config, db *gorm.DB, gw payment.Gateway, store storage.Stor
 	adminSvc := service.NewAdminService(db, adminRepo, areaRepo, slotRepo, skuRepo, orderRepo,
 		cfg.Auth.Secret, cfg.Auth.TokenTTL, notifySvc)
 	quoteSvc := service.NewQuoteService(db, orderRepo, quoteRepo, slotRepo)
-	monthlySvc := service.NewMonthlyService(db, orderRepo, redemptionRepo)
+	monthlySvc := service.NewMonthlyService(db, orderRepo, incomeRepo, notifySvc)
 	providerAppSvc := service.NewProviderAppService(providerAppRepo, userRepo, store)
 	rescheduleRepo := repository.NewRescheduleRepo(db)
 	rescheduleSvc := service.NewRescheduleService(db, orderRepo, slotRepo, rescheduleRepo, notifySvc)
@@ -131,6 +131,7 @@ func New(cfg *config.Config, db *gorm.DB, gw payment.Gateway, store storage.Stor
 	wechatAuthSvc := service.NewWechatAuthService(userRepo, authSvc, wxClient,
 		slog.Default(), cfg.App.Env == "dev")
 	deps.Order = orderSvc
+	deps.Monthly = monthlySvc
 	deps.SMS = smsSvc
 
 	api := handler.New(handler.Deps{
@@ -270,8 +271,6 @@ func New(cfg *config.Config, db *gorm.DB, gw payment.Gateway, store storage.Stor
 				// 住户直接改期后，服务方点「我知道了」清掉提示
 				provider.POST("/orders/:orderNo/reschedule/ack", api.AckProviderReschedule)
 				// 月卡按天核销，服务方上门当天自己打卡
-				provider.POST("/orders/:orderNo/monthly/redeem", api.ProviderMonthlyRedeem)
-				provider.POST("/orders/:orderNo/monthly/finish", api.ProviderMonthlyFinish)
 			}
 		}
 	}
@@ -297,7 +296,6 @@ func New(cfg *config.Config, db *gorm.DB, gw payment.Gateway, store storage.Stor
 			authedAdmin.GET("/providers", api.AdminListProviders)
 			authedAdmin.POST("/orders/:orderNo/assign", api.AdminAssign)
 			authedAdmin.POST("/orders/:orderNo/quote", api.AdminCreateQuote)
-			authedAdmin.POST("/orders/:orderNo/redeem", api.AdminRedeem)
 			authedAdmin.GET("/orders/:orderNo/events", api.AdminOrderEvents)
 			authedAdmin.GET("/orders/:orderNo/records", api.AdminOrderRecords)
 			authedAdmin.GET("/records/:id/file", api.AdminRecordFile)
@@ -315,7 +313,6 @@ func New(cfg *config.Config, db *gorm.DB, gw payment.Gateway, store storage.Stor
 			authedAdmin.PATCH("/users/:id/status", api.AdminSetUserStatus)
 
 			// 月卡核销与运营配置
-			authedAdmin.GET("/redemptions", api.AdminListRedemptions)
 
 			// 服务方资质审核
 			authedAdmin.GET("/provider-applications", api.AdminListProviderApps)
@@ -353,6 +350,8 @@ func New(cfg *config.Config, db *gorm.DB, gw payment.Gateway, store storage.Stor
 	if gw != nil && gw.Name() == "wechat" {
 		// 微信支付 APIv3 回调：公网可达，验签/解密在 Gateway.VerifyNotify 内完成
 		r.POST("/callback/wechat/pay", api.WeChatPayCallback)
+		// 微信退款回调：退款受理后多为「处理中」，到账/失败的最终结果由这里落账
+		r.POST("/callback/wechat/refund", api.WeChatRefundCallback)
 	}
 
 	return r, deps

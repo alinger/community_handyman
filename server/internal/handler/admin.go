@@ -337,9 +337,9 @@ func (a *API) AdminRefund(c *gin.Context) {
 	})
 }
 
-// CancelOrder 用户取消订单。2 小时内返回需审核标志，不直接取消。
+// CancelOrder 用户取消订单。单次类开始前 2 小时内不可取消；包月按剩余天数比例退款。
 // @Summary      用户取消订单
-// @Description  距服务开始 2 小时外免费取消并退款；2 小时内返回 need_review；已开始不可取消
+// @Description  单次类：开始前 2 小时以上取消全额退款，之后不可取消不退款；包月：按剩余天数比例退款（当天算已用）
 // @Tags         订单
 // @Accept       json
 // @Produce      json
@@ -378,7 +378,8 @@ func (a *API) CancelOrder(c *gin.Context) {
 			"refund_due":    res.RefundDue,
 			"refund_ok":     true,
 			"out_refund_no": rf.OutRefundNo,
-			"hint":          "退款将原路退回，1-3 个工作日到账",
+			"hint":          res.Message + "，1-3 个工作日到账",
+			"message":       res.Message,
 		})
 		return
 	}

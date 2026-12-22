@@ -13,6 +13,7 @@ const PAY_STATUS: Record<string, { label: string; type: 'success' | 'info' | 'wa
 }
 const REFUND_STATUS: Record<string, { label: string; type: 'success' | 'info' | 'warning' | 'danger' }> = {
   pending: { label: '退款中', type: 'warning' },
+  processing: { label: '微信处理中', type: 'warning' },
   success: { label: '退款成功', type: 'success' },
   failed: { label: '退款失败', type: 'danger' },
 }

@@ -115,3 +115,15 @@ func (r *OrderRepo) ListExpiredUnpaid(ctx context.Context, before time.Time, lim
 		Order("id").Limit(limit).Find(&list).Error
 	return list, err
 }
+
+// ListMonthlyInService 查询已被服务方接下、且服务日期早于 before 的包月订单，
+// 供到期自动完成任务粗筛（精确的服务期结束日由调用方按 monthly_end 判断）。
+func (r *OrderRepo) ListMonthlyInService(ctx context.Context, before model.Date, limit int) ([]model.Order, error) {
+	var list []model.Order
+	err := r.db.WithContext(ctx).
+		Where("plan = ? AND provider_id IS NOT NULL AND service_date < ? AND status IN ?",
+			model.PlanMonthly, before.Time(),
+			[]model.OrderStatus{model.OrderAccepted, model.OrderOnTheWay, model.OrderInService}).
+		Order("id").Limit(limit).Find(&list).Error
+	return list, err
+}

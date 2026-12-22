@@ -59,12 +59,13 @@ func main() {
 	}
 
 	gw, err := payment.New(cfg.Payment.Provider, cfg.Payment.SandboxSecret, payment.WechatOptions{
-		AppID:          cfg.Wechat.AppID,
-		MchID:          cfg.Wechat.MchID,
-		SerialNo:       cfg.Wechat.SerialNo,
-		APIv3Key:       cfg.Wechat.APIv3Key,
-		PrivateKeyPath: cfg.Wechat.PrivateKeyPath,
-		NotifyURL:      cfg.Wechat.NotifyURL,
+		AppID:           cfg.Wechat.AppID,
+		MchID:           cfg.Wechat.MchID,
+		SerialNo:        cfg.Wechat.SerialNo,
+		APIv3Key:        cfg.Wechat.APIv3Key,
+		PrivateKeyPath:  cfg.Wechat.PrivateKeyPath,
+		NotifyURL:       cfg.Wechat.NotifyURL,
+		RefundNotifyURL: cfg.Wechat.RefundNotifyURL,
 	})
 	if err != nil {
 		log.Error("支付渠道初始化失败", "err", err)
@@ -121,6 +122,11 @@ func main() {
 		go runCloseExpired(ctx, deps.Order, log)
 	}
 
+	// 包月到期自动完成：服务期结束后无需人工核销，系统自动完成并给服务方入账
+	if deps.Monthly != nil {
+		go runCompleteMonthly(ctx, deps.Monthly, log)
+	}
+
 	// 启动时清一次历史验证码记录，避免表随发送量增长
 	if deps.SMS != nil {
 		if n, err := deps.SMS.PurgeExpired(ctx); err != nil {
@@ -173,6 +179,32 @@ func runCloseExpired(ctx context.Context, svc *service.OrderService, log *slog.L
 			if n > 0 {
 				log.Info("已关闭超时未支付订单", "count", n)
 			}
+		}
+	}
+}
+
+// runCompleteMonthly 定时把服务期已结束的包月订单自动置为已完成。
+// 启动时先跑一次，补上停机期间已到期的订单；之后每 10 分钟扫一次。
+func runCompleteMonthly(ctx context.Context, svc *service.MonthlyService, log *slog.Logger) {
+	run := func() {
+		n, err := svc.CompleteExpired(ctx, 200)
+		if err != nil {
+			log.Error("包月到期自动完成失败", "err", err)
+			return
+		}
+		if n > 0 {
+			log.Info("已自动完成到期包月订单", "count", n)
+		}
+	}
+	run()
+	ticker := time.NewTicker(10 * time.Minute)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			run()
 		}
 	}
 }

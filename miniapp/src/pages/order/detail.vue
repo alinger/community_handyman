@@ -13,8 +13,6 @@ import {
   listRecords,
   monthlyDetail,
   orderDetail,
-  providerMonthlyFinish,
-  providerMonthlyRedeem,
   providerReschedule,
   rescheduleOrder,
   respondReschedule,
@@ -140,7 +138,7 @@ async function load() {
     if (order.value.status === 'completed' || order.value.status === 'pending_confirm') {
       records.value = await listRecords(orderNo.value).catch(() => [])
     }
-    // 包月订单额外拉本周期核销进度（单次订单没有这个区块）
+    // 包月订单额外拉本周期服务进度（单次订单没有这个区块）
     if (order.value.plan === 'monthly') {
       monthly.value = await monthlyDetail(orderNo.value).catch(() => null)
     }
@@ -181,12 +179,29 @@ async function onPay() {
   }
 }
 
+/** 取消前的退款说明：单次类开始前 2 小时以上全额退；包月按剩余天数比例退（当天算已用） */
+function cancelTip(): string {
+  const o = order.value
+  if (!o) return ''
+  if (o.status === 'pending_payment') return '订单尚未支付，取消后将关闭订单'
+  if (o.plan === 'monthly') {
+    const m = monthly.value
+    if (o.status === 'pending_accept' || !m || !m.in_period) {
+      return '服务期尚未开始或暂无人接单，取消后全额退款'
+    }
+    const remain = Math.max(0, m.total - m.used)
+    const refund = Math.floor(((o.paid_amount || 0) * remain) / (m.total || 1)) / 100
+    return `已服务 ${m.used} 天（取消当天按已服务计算），剩余 ${remain} 天，预计退款 ¥${refund.toFixed(2)}，原路退回`
+  }
+  return '服务开始前 2 小时以上可取消并全额退款；不足 2 小时或服务开始后不能取消，也无法退款'
+}
+
 async function onCancel() {
   if (!order.value || acting.value) return
   const r = await new Promise<boolean>((resolve) => {
     uni.showModal({
       title: '确认取消订单？',
-      content: '服务开始前 2 小时以上可免费取消并原路退款；2 小时内需运营审核',
+      content: cancelTip(),
       confirmText: '确认取消',
       cancelText: '再想想',
       success: (res) => resolve(res.confirm),
@@ -258,44 +273,17 @@ const recordGroups = computed(() => {
   ].filter((g) => g.list.length)
 })
 
-/**
- * 月卡今日状态一句话。
- * 进度条只说明「用掉了几天」，回答不了「今天来没来」——
- * 而后者才是住户和上门服务方每天都要确认的事。
- */
+/** 月卡当前状态一句话：按日期自动推算，没有每日打卡 */
 const monthlyToday = computed(() => {
   const m = monthly.value
   if (!m) return ''
-  if (m.today_finished) return '今日已服务'
-  // 到了门口还没收尾：说的不是「已服务」，住户不会以为这趟已经结束
-  if (m.today_done) return '服务方已上门，服务进行中'
-  if (m.in_period) return '今天还没上门'
-  return m.ended ? '服务期已结束' : '今天不在服务期'
+  if (m.in_period) return '服务进行中，每天按时上门'
+  return m.ended ? '服务期已结束' : '服务期还没开始'
 })
-
-/** 核销记录一行：说清「上门了」还是「做完了」，住户最关心后者 */
-function redemptionNote(r: { service_date: string; finished_at?: string }): string {
-  if (r.finished_at) return `已完成 ${formatTime(r.finished_at)}`
-  return '已上门，待完成'
-}
 
 /** 服务方已无可做动作的两个状态：等住户确认、已完成 */
 const isClosed = computed(
   () => order.value?.status === 'pending_confirm' || order.value?.status === 'completed',
-)
-
-/** 服务方今天还要不要收尾这一趟（打了卡但没点完成） */
-const monthlyNeedFinish = computed(
-  () => !!monthly.value?.today_done && !monthly.value?.today_finished && !isClosed.value,
-)
-
-/**
- * 今天已经上过门（打过卡）。
- * 包月打卡后订单状态仍停在「已受理」，只看状态会给一张已经上过门的单
- * 留着「无法接单」——人都来了还能拒，说不通，点了也只会拿到 2003。
- */
-const servedMonthlyToday = computed(
-  () => !!monthly.value?.today_done && !isClosed.value,
 )
 
 /**
@@ -306,8 +294,7 @@ const servedMonthlyToday = computed(
 const providerActions = computed(() => {
   const o = order.value
   if (!isProvider.value || !o) return []
-  // 月卡走每日打卡，不给单次的三步推进：点一下「完成服务」整月订单就结束了，
-  // 后面二十多天住户的钱等于白付。结算入口在服务期结束后由列表页给出。
+  // 月卡不走节点推进：服务期结束后由系统自动完成并入账。
   if (o.plan === 'monthly') return []
   const acts: { node: string; label: string }[] = []
   if (o.service_type === 'garbage') {
@@ -329,29 +316,6 @@ const providerActions = computed(() => {
   }
   return acts
 })
-
-/**
- * 月卡今日打卡（「出发上门」）。只刷新核销进度，不重拉整个订单——
- * 打卡不改变订单状态，重拉会让页面闪一下又回到同样的内容。
- */
-async function onRedeemMonthly() {
-  const o = order.value
-  if (!o || acting.value) return
-  acting.value = true
-  try {
-    await providerMonthlyRedeem(o.order_no)
-    monthly.value = await monthlyDetail(o.order_no).catch(() => monthly.value)
-    uni.showToast({ title: '已记录上门，请点完成服务', icon: 'none' })
-  } catch (e) {
-    uni.showModal({
-      title: '打卡失败',
-      content: e instanceof ApiError ? e.message : '请稍后重试',
-      showCancel: false,
-    })
-  } finally {
-    acting.value = false
-  }
-}
 
 /** 已接单到完成后都可补传照片 */
 const canUploadRecord = computed(() => {
@@ -536,12 +500,10 @@ async function confirmReject(reason: string) {
 
 /**
  * 「完成服务」先开一层（可选拍照），确认后再落库。
- * 单次垃圾单推进到终态；月卡只盖今天那条核销记录的完成时间，不动服务期。
+ * 垃圾单推进到终态，遛宠推进到待住户确认。
  * 与任务列表同一个组件、同一段顺序：先传照片，再改状态。
  */
 const finishOpen = ref(false)
-/** 这次完成的是月卡当日（true）还是单次订单（false） */
-const finishMonthly = ref(false)
 /** 单次订单完成后推进到哪个节点：垃圾=completed（终态），遛宠=pending_confirm（等住户确认） */
 const finishNode = ref<'completed' | 'pending_confirm'>('completed')
 /** 完成弹层按服务区分文案 */
@@ -550,12 +512,6 @@ const finishService = ref<'garbage' | 'dogwalk'>('garbage')
 /** 弹层句柄：失败时把已上传成功的从待传列表移除，重试只传剩下的 */
 const finishSheet = ref<{ dropUploaded: (n: number) => void } | null>(null)
 const startSheet = ref<{ dropUploaded: (n: number) => void } | null>(null)
-
-function openFinish(monthly: boolean) {
-  if (acting.value) return
-  finishMonthly.value = monthly
-  finishOpen.value = true
-}
 
 async function confirmFinish(photos: string[]) {
   const o = order.value
@@ -568,13 +524,7 @@ async function confirmFinish(photos: string[]) {
       await uploadRecord(o.order_no, p, 'photo', false, 'finish')
       done++
     }
-    if (finishMonthly.value) {
-      await providerMonthlyFinish(o.order_no)
-      // 月卡状态不变，只刷新今日进度；重拉整页会闪一下
-      monthly.value = await monthlyDetail(o.order_no).catch(() => monthly.value)
-    } else {
-      await advanceOrder(o.order_no, finishNode.value)
-    }
+    await advanceOrder(o.order_no, finishNode.value)
     finishOpen.value = false
     // 遛宠完成进的是「待住户确认」，不是终态，toast 要说清下一步在哪
     uni.showToast({
@@ -638,7 +588,6 @@ async function onAdvance(node: string) {
   const o = order.value
   if (!o || acting.value) return
   if (node === 'completed' && o.service_type === 'garbage') {
-    finishMonthly.value = false
     finishNode.value = 'completed'
     finishService.value = 'garbage'
     finishOpen.value = true
@@ -646,7 +595,6 @@ async function onAdvance(node: string) {
   }
   // 遛宠完成服务：弹层支持上传服务凭证（送回宠物的照片）
   if (node === 'pending_confirm' && o.service_type === 'dogwalk') {
-    finishMonthly.value = false
     finishNode.value = 'pending_confirm'
     finishService.value = 'dogwalk'
     finishOpen.value = true
@@ -823,7 +771,7 @@ function pct(used: number, total: number): string {
         </view>
       </view>
 
-      <!-- 包月核销进度 -->
+      <!-- 包月服务进度 -->
       <view v-if="monthly" class="card">
         <view class="row">
           <view class="section-title">包月服务进度</view>
@@ -832,19 +780,19 @@ function pct(used: number, total: number): string {
         <view class="monthly-stat">
           <view class="mstat">
             <view class="mnum">{{ monthly.used }}</view>
-            <view class="mlabel">已使用</view>
+            <view class="mlabel">已服务天数</view>
           </view>
           <view class="mstat">
             <view class="mnum highlight">{{ monthly.remaining }}</view>
-            <view class="mlabel">剩余次数</view>
+            <view class="mlabel">剩余天数</view>
           </view>
           <view class="mstat">
             <view class="mnum">{{ monthly.total }}</view>
-            <view class="mlabel">周期总额</view>
+            <view class="mlabel">服务期总天数</view>
           </view>
         </view>
         <!-- 住户和月卡服务方都最关心这一句：今天到底做完没有 -->
-        <view class="mtoday" :class="{ done: monthly.today_finished }">
+        <view class="mtoday" :class="{ done: monthly.in_period }">
           <text class="mtoday-dot" />
           <text>{{ monthlyToday }}</text>
         </view>
@@ -852,16 +800,8 @@ function pct(used: number, total: number): string {
           <view class="mbar-fill" :style="{ width: pct(monthly.used, monthly.total) }" />
         </view>
         <view class="mhint">
-          当日未使用的次数不累计、不顺延，过期作废
+          按天自动计算，不累计、不顺延；服务期结束后订单自动完成
         </view>
-        <template v-if="monthly.redemptions?.length">
-          <view class="divider" />
-          <view class="section-sub">核销记录</view>
-          <view v-for="r in monthly.redemptions" :key="r.id" class="red-row">
-            <text class="red-date">{{ r.service_date }}</text>
-            <text class="red-remark">{{ redemptionNote(r) }}</text>
-          </view>
-        </template>
       </view>
 
       <!-- 服务信息 -->
@@ -1055,7 +995,7 @@ function pct(used: number, total: number): string {
       <view v-if="order.status !== 'canceled' && order.status !== 'rejected'" class="bottom-bar">
         <template v-if="isProvider">
           <view
-            v-if="order.status === 'accepted' && !servedMonthlyToday"
+            v-if="order.status === 'accepted'"
             class="btn-ghost half"
             @tap="onReject"
           >
@@ -1070,28 +1010,10 @@ function pct(used: number, total: number): string {
             等待住户确认
           </view>
           <view v-else-if="order.status === 'completed'" class="btn-ghost half">服务已完成</view>
-          <!-- 月卡：服务方上门当天先打卡，再点「完成服务」收尾这一趟 -->
-          <view
-            v-else-if="monthly && monthly.in_period && !monthly.today_done"
-            class="btn-primary half"
-            @tap="onRedeemMonthly"
-          >
-            {{ acting ? '处理中…' : '出发上门' }}
+          <!-- 月卡不需要打卡/核销：按天自动计算，服务期结束后系统自动完成 -->
+          <view v-else-if="order.plan === 'monthly'" class="btn-ghost half">
+            {{ monthly?.ended ? '服务期已结束' : '服务期内无需打卡' }}
           </view>
-          <view
-            v-else-if="monthlyNeedFinish"
-            class="btn-primary half"
-            @tap="openFinish(true)"
-          >
-            {{ acting ? '处理中…' : '完成服务' }}
-          </view>
-          <view v-else-if="monthly && monthly.today_finished" class="btn-ghost half">
-            今日已服务
-          </view>
-          <view v-else-if="monthly" class="btn-ghost half">
-            {{ monthly.ended ? '服务期已结束' : '今日不在服务期' }}
-          </view>
-          <view v-else-if="order.plan === 'monthly'" class="btn-ghost half">打卡信息加载失败</view>
           <view
             v-for="a in providerActions"
             :key="a.node"
@@ -1588,7 +1510,7 @@ function pct(used: number, total: number): string {
   margin: 12rpx 0;
 }
 
-/* ---------- 包月核销进度 ---------- */
+/* ---------- 包月服务进度 ---------- */
 .monthly-range {
   font-size: 21rpx;
   color: var(--text-light);
@@ -1628,8 +1550,7 @@ function pct(used: number, total: number): string {
   overflow: hidden;
 }
 
-/* 今日状态：默认橙色（还没上门），打卡后转绿。
-   和列表页月卡状态带用同一套颜色语义，避免两处判断标准不一致 */
+/* 服务状态条：服务期内为绿色 */
 .mtoday {
   display: flex;
   align-items: center;

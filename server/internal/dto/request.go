@@ -48,12 +48,6 @@ type CreateQuoteReq struct {
 	Note        string `json:"note" binding:"max=500"`
 }
 
-// RedeemReq 包月核销。
-type RedeemReq struct {
-	Date   string `json:"date" binding:"required" example:"2026-11-20"`
-	Remark string `json:"remark" binding:"max=200" example:"首日服务完成"`
-}
-
 // CreateAreaReq 新增服务范围。
 type CreateAreaReq struct {
 	Community   string `json:"community" binding:"required,max=64" example:"东方冠郡二期"`

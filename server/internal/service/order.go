@@ -427,7 +427,7 @@ func providerContactVisible(st model.OrderStatus) bool {
 }
 
 // CancelResult 取消结果。
-// NeedReview 为真表示落在 2 小时窗口内，需运营审核，此时订单状态不变。
+// NeedReview 已不再使用（2 小时内不再转审核，而是直接拒绝），字段保留以兼容旧客户端。
 type CancelResult struct {
 	Canceled   bool   `json:"canceled"`
 	NeedReview bool   `json:"need_review"`
@@ -436,8 +436,13 @@ type CancelResult struct {
 }
 
 // Cancel 用户取消订单。
-// 规则来自需求文档 Q-07：服务开始前 2 小时以上免费取消；
-// 2 小时内需运营审核；服务开始后不可取消。未支付订单可直接取消。
+//
+// 退款口径：
+//   - 未支付：直接关单，无退款；
+//   - 单次类（单次垃圾 / 遛宠 / 陪诊）：服务开始前 2 小时以上才能取消并全额退款，
+//     2 小时内、已开始、已完成一律不可取消，也不退款；
+//   - 包月：服务期内可取消，按剩余天数比例退款，取消当天算已使用（当天可能已上门）；
+//     尚未开始或还没有服务方接单则全额退。
 func (s *OrderService) Cancel(ctx context.Context, userID uint64, orderNo, reason string) (*CancelResult, error) {
 	o, err := s.orders.GetByNo(ctx, orderNo)
 	if err != nil {
@@ -458,19 +463,24 @@ func (s *OrderService) Cancel(ctx context.Context, userID uint64, orderNo, reaso
 		return &CancelResult{Canceled: true, Message: "订单已取消"}, nil
 	}
 
+	if o.Plan == model.PlanMonthly {
+		return s.cancelMonthly(ctx, o, userID, reason)
+	}
+
+	// 单次类：已开始履约（服务中 / 待确认）不能取消，也不退款
+	if o.Status == model.OrderInService || o.Status == model.OrderPendingConfirm {
+		return nil, errs.BizMsg(errs.CodeIllegalStatus, "服务已开始，不能取消，也无法退款")
+	}
 	start, err := util.SlotStart(o.ServiceDate.Time(), o.SlotCode)
 	if err != nil {
 		return nil, errs.Wrap(errs.CodeInternal, err)
 	}
 	now := time.Now()
 	if !now.Before(start) {
-		return nil, errs.BizMsg(errs.CodeIllegalStatus, "服务已开始，不能取消")
+		return nil, errs.BizMsg(errs.CodeIllegalStatus, "服务已开始，不能取消，也无法退款")
 	}
 	if start.Sub(now) < 2*time.Hour {
-		return &CancelResult{
-			NeedReview: true,
-			Message:    "服务开始前 2 小时内取消需运营审核，我们会尽快联系你",
-		}, nil
+		return nil, errs.BizMsg(errs.CodeIllegalStatus, "距服务开始不足 2 小时，不能取消，也无法退款")
 	}
 
 	if err := s.closeOrder(ctx, o, "user", userID, defaultStr(reason, "用户取消订单")); err != nil {
@@ -481,6 +491,24 @@ func (s *OrderService) Cancel(ctx context.Context, userID uint64, orderNo, reaso
 		RefundDue: o.Refundable(),
 		Message:   "已取消，退款将原路退回",
 	}, nil
+}
+
+// cancelMonthly 包月取消：按剩余天数比例退款。
+func (s *OrderService) cancelMonthly(ctx context.Context, o *model.Order, userID uint64, reason string) (*CancelResult, error) {
+	today := model.NewDate(time.Now())
+	refund, remaining, total := monthlyRefund(o, today)
+	if remaining <= 0 {
+		return nil, errs.BizMsg(errs.CodeIllegalStatus, "包月服务期已无剩余天数，不能取消")
+	}
+	if err := s.closeOrder(ctx, o, "user", userID,
+		defaultStr(reason, "用户取消包月订单")+fmt.Sprintf("（剩余 %d/%d 天，退 %s）", remaining, total, yuan(refund))); err != nil {
+		return nil, err
+	}
+	msg := "已取消，退款将原路退回"
+	if remaining < total {
+		msg = fmt.Sprintf("已取消，剩余 %d 天按比例退款 %s，原路退回", remaining, yuan(refund))
+	}
+	return &CancelResult{Canceled: true, RefundDue: refund, Message: msg}, nil
 }
 
 // closeOrder 统一关闭订单：改状态、释放库存、写节点。

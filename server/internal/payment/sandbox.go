@@ -86,6 +86,7 @@ func (s *Sandbox) Refund(_ context.Context, req RefundRequest) (RefundResult, er
 	return RefundResult{
 		RefundID:    "sandbox_refund_" + req.OutRefundNo,
 		OutRefundNo: req.OutRefundNo,
+		Status:      RefundStatusSuccess,
 		Success:     true,
 	}, nil
 }
@@ -95,4 +96,9 @@ func (s *Sandbox) Sign(orderNo, transactionID string, amount int64) string {
 	mac := hmac.New(sha256.New, []byte(s.secret))
 	mac.Write([]byte(orderNo + "|" + transactionID + "|" + strconv.FormatInt(amount, 10)))
 	return hex.EncodeToString(mac.Sum(nil))
+}
+
+// VerifyRefundNotify 沙箱退款同步成功，没有异步回调。
+func (s *Sandbox) VerifyRefundNotify(_ context.Context, _ http.Header, _ []byte) (*RefundNotify, error) {
+	return nil, fmt.Errorf("沙箱渠道没有退款回调")
 }

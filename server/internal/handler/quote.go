@@ -62,39 +62,9 @@ func (a *API) RejectQuote(c *gin.Context) {
 	response.OK(c, gin.H{"rejected": true, "hint": "已拒绝报价，订单已关闭"})
 }
 
-// AdminRedeem 包月核销某一天的服务。
-// @Summary      包月核销
-// @Description  同一订单同一日期只能核销一次；首日下单时已占位，核销不再重复占
-// @Tags         运营后台
-// @Accept       json
-// @Produce      json
-// @Param        orderNo  path  string         true  "订单号"
-// @Param        body     body  object  true  "请求体：date(string,2006-01-02)、remark(string)"
-// @Success      201  {object}  response.Body
-// @Failure      200  {object}  response.Body  "2003 重复核销 / 2002 当日时段已满"
-// @Security     AdminToken
-// @Router       /api/admin/orders/{orderNo}/redeem [post]
-func (a *API) AdminRedeem(c *gin.Context) {
-	var req dto.RedeemReq
-	if !bindJSON(c, &req) {
-		return
-	}
-	m, err := a.Monthly.Redeem(c.Request.Context(), middleware.CurrentAdminID(c),
-		c.Param("orderNo"), req.Date, req.Remark)
-	if err != nil {
-		response.Fail(c, err)
-		return
-	}
-	response.Created(c, gin.H{
-		"order_id":     m.OrderID,
-		"service_date": m.ServiceDate.String(),
-		"hint":         "核销成功，该日时段已占用",
-	})
-}
-
 // MonthlyDetail 包月使用情况。
 // @Summary      包月使用情况
-// @Description  含服务期、已用/剩余次数与核销明细
+// @Description  含服务期、已服务/剩余天数（按日期自动推算，无需核销）
 // @Tags         订单
 // @Produce      json
 // @Param        orderNo  path  string  true  "订单号"

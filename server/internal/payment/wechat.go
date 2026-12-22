@@ -24,7 +24,10 @@ type WechatOptions struct {
 	SerialNo       string // 商户 API 证书序列号
 	PrivateKeyPath string // 商户 API 私钥 PEM 文件路径
 	APIv3Key       string
-	NotifyURL      string // 支付结果回调，须为公网 HTTPS（如 https://域名/api/v1/callback/wechat/pay）
+	NotifyURL      string // 支付结果回调，须为公网 HTTPS（如 https://域名/callback/wechat/pay）
+	// RefundNotifyURL 退款结果回调，须为公网 HTTPS（如 https://域名/callback/wechat/refund）。
+	// 微信退款是异步的，受理后可能还在处理中，最终成功/失败只能靠这个回调得知。
+	RefundNotifyURL string
 }
 
 // Wechat 微信支付 APIv3 渠道实现（JSAPI / 小程序支付）。
@@ -41,8 +44,8 @@ type Wechat struct {
 // 启动即失败，避免带病运行到收单环节才暴露。
 func NewWechat(opts WechatOptions) (*Wechat, error) {
 	if opts.AppID == "" || opts.MchID == "" || opts.SerialNo == "" || opts.APIv3Key == "" ||
-		opts.PrivateKeyPath == "" || opts.NotifyURL == "" {
-		return nil, fmt.Errorf("微信支付配置不完整：需要 wechat.app_id / mch_id / serial_no / api_v3_key / private_key_path / notify_url")
+		opts.PrivateKeyPath == "" || opts.NotifyURL == "" || opts.RefundNotifyURL == "" {
+		return nil, fmt.Errorf("微信支付配置不完整：需要 wechat.app_id / mch_id / serial_no / api_v3_key / private_key_path / notify_url / refund_notify_url")
 	}
 	privKey, err := utils.LoadPrivateKeyWithPath(opts.PrivateKeyPath)
 	if err != nil {
@@ -140,10 +143,12 @@ func (w *Wechat) Refund(ctx context.Context, req RefundRequest) (RefundResult, e
 	svc := refunddomestic.RefundsApiService{Client: w.client}
 	refund, total, currency := int64(req.Amount), int64(req.Total), "CNY"
 	reason, outRefundNo, outTradeNo := req.Reason, req.OutRefundNo, req.OrderNo
+	notifyURL := w.opts.RefundNotifyURL
 	resp, _, err := svc.Create(ctx, refunddomestic.CreateRequest{
 		OutTradeNo:  &outTradeNo,
 		OutRefundNo: &outRefundNo,
 		Reason:      &reason,
+		NotifyUrl:   &notifyURL,
 		Amount:      &refunddomestic.AmountReq{Refund: &refund, Total: &total, Currency: &currency},
 	})
 	if err != nil {
@@ -153,11 +158,65 @@ func (w *Wechat) Refund(ctx context.Context, req RefundRequest) (RefundResult, e
 	if resp.Status != nil {
 		status = string(*resp.Status)
 	}
-	success := status == string(refunddomestic.STATUS_SUCCESS) || status == string(refunddomestic.STATUS_PROCESSING)
+	norm := normalizeRefundStatus(status)
 	return RefundResult{
 		RefundID:    deref(resp.RefundId),
 		OutRefundNo: deref(resp.OutRefundNo),
-		Success:     success,
+		Success:     norm != RefundStatusFailed,
+		Status:      norm,
+	}, nil
+}
+
+// normalizeRefundStatus 把微信退款状态归一化。
+// SUCCESS 到账；PROCESSING 已受理待结果；CLOSED / ABNORMAL（含无法识别的值）按失败处理，
+// 失败时宁可让运营人工核对，也不能把没退成的钱记成已退。
+func normalizeRefundStatus(s string) string {
+	switch s {
+	case "SUCCESS":
+		return RefundStatusSuccess
+	case "PROCESSING":
+		return RefundStatusProcessing
+	default:
+		return RefundStatusFailed
+	}
+}
+
+// refundNotifyResource 微信退款回调解密后的报文（只取需要的字段）。
+type refundNotifyResource struct {
+	OutTradeNo   string `json:"out_trade_no"`
+	OutRefundNo  string `json:"out_refund_no"`
+	RefundID     string `json:"refund_id"`
+	RefundStatus string `json:"refund_status"`
+	Amount       struct {
+		Refund int64 `json:"refund"`
+	} `json:"amount"`
+}
+
+// VerifyRefundNotify 验签并解密退款回调。验签失败返回错误，渠道会重推。
+func (w *Wechat) VerifyRefundNotify(ctx context.Context, header http.Header, body []byte) (*RefundNotify, error) {
+	req, err := http.NewRequest(http.MethodPost, "", bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header = header
+	verifier := verifiers.NewSHA256WithRSAVerifier(
+		downloader.MgrInstance().GetCertificateVisitor(w.opts.MchID),
+	)
+	handler, err := notify.NewRSANotifyHandler(w.opts.APIv3Key, verifier)
+	if err != nil {
+		return nil, err
+	}
+	var res refundNotifyResource
+	if _, err := handler.ParseNotifyRequest(ctx, req, &res); err != nil {
+		return nil, fmt.Errorf("微信退款回调验签/解密失败: %w", err)
+	}
+	return &RefundNotify{
+		OutRefundNo: res.OutRefundNo,
+		RefundID:    res.RefundID,
+		OutTradeNo:  res.OutTradeNo,
+		Amount:      res.Amount.Refund,
+		Status:      normalizeRefundStatus(res.RefundStatus),
+		Raw:         body,
 	}, nil
 }
 

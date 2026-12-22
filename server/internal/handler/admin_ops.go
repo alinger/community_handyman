@@ -237,27 +237,6 @@ func (a *API) AdminSetUserStatus(c *gin.Context) {
 	response.OK(c, gin.H{"id": id, "status": req.Status})
 }
 
-// AdminListRedemptions 月卡核销记录。
-// @Summary      月卡核销列表
-// @Tags         运营后台
-// @Produce      json
-// @Param        date  query  string  false  "服务日期 2006-01-02"
-// @Param        page  query  int     false  "页码"
-// @Param        size  query  int     false  "每页条数"
-// @Success      200  {object}  response.Body
-// @Security     AdminToken
-// @Router       /api/admin/redemptions [get]
-func (a *API) AdminListRedemptions(c *gin.Context) {
-	page := atoiDefault(c.Query("page"), 1)
-	size := atoiDefault(c.Query("size"), 10)
-	list, total, err := a.Admin.ListRedemptions(c.Request.Context(), c.Query("date"), page, size)
-	if err != nil {
-		response.Fail(c, err)
-		return
-	}
-	response.Page(c, list, total, page, size)
-}
-
 // AdminUpdateArea 修改服务范围规则。
 // @Summary      修改服务范围
 // @Tags         运营后台

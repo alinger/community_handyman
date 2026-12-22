@@ -74,3 +74,33 @@ func (r *PaymentRepo) UpdateRefundStatus(ctx context.Context, outRefundNo, statu
 	return r.db.WithContext(ctx).Model(&model.Refund{}).
 		Where("out_refund_no = ?", outRefundNo).Updates(fields).Error
 }
+
+// GetRefundByOutNo 按商户退款单号取退款单，不存在返回 nil。
+func (r *PaymentRepo) GetRefundByOutNo(ctx context.Context, outRefundNo string) (*model.Refund, error) {
+	var rf model.Refund
+	err := r.db.WithContext(ctx).Where("out_refund_no = ?", outRefundNo).First(&rf).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &rf, nil
+}
+
+// TransitRefund 退款单状态条件流转：只有当前状态在 from 内才更新，返回是否真的更新了。
+// 回调会重复推送、也可能先于本地记账到达，靠条件更新保证每个终态只落一次。
+// refundID 非空时顺手回写渠道退款号。
+func (r *PaymentRepo) TransitRefund(ctx context.Context, outRefundNo string, from []string, to, refundID string) (bool, error) {
+	fields := map[string]any{"status": to}
+	if to == model.RefundSuccess {
+		fields["refunded_at"] = gorm.Expr("NOW(3)")
+	}
+	if refundID != "" {
+		fields["refund_id"] = refundID
+	}
+	res := r.db.WithContext(ctx).Model(&model.Refund{}).
+		Where("out_refund_no = ? AND status IN ?", outRefundNo, from).
+		Updates(fields)
+	return res.RowsAffected > 0, res.Error
+}

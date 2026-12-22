@@ -321,64 +321,6 @@ func (s *AdminService) SetUserStatus(ctx context.Context, id uint64, status int8
 	return nil
 }
 
-// ---------- 月卡核销 ----------
-
-// ListRedemptions 月卡核销记录分页，可按服务日期过滤。
-func (s *AdminService) ListRedemptions(ctx context.Context, date string, page, size int) ([]dto.AdminRedemptionRow, int64, error) {
-	normalizePage(&page, &size)
-	q := s.db.WithContext(ctx).Model(&model.MonthlyRedemption{})
-	if date != "" {
-		d, err := model.ParseDate(date)
-		if err != nil {
-			return nil, 0, errs.BizMsg(errs.CodeInvalidParam, "日期格式应为 2006-01-02")
-		}
-		q = q.Where("service_date = ?", d.Time())
-	}
-	var total int64
-	if err := q.Count(&total).Error; err != nil {
-		return nil, 0, errs.Wrap(errs.CodeInternal, err)
-	}
-	var list []model.MonthlyRedemption
-	if err := q.Order("service_date DESC, id DESC").Offset((page - 1) * size).
-		Limit(size).Find(&list).Error; err != nil {
-		return nil, 0, errs.Wrap(errs.CodeInternal, err)
-	}
-
-	ids := make([]uint64, 0, len(list))
-	for _, r := range list {
-		ids = append(ids, r.OrderID)
-	}
-	orderNoMap := map[uint64]string{}
-	periodMap := map[uint64][2]string{}
-	if len(ids) > 0 {
-		var os []model.Order
-		if err := s.db.WithContext(ctx).Select("id, order_no, service_date").Where("id IN ?", ids).Find(&os).Error; err != nil {
-			return nil, 0, errs.Wrap(errs.CodeInternal, err)
-		}
-		for _, o := range os {
-			orderNoMap[o.ID] = o.OrderNo
-			start := o.ServiceDate.Time()
-			periodMap[o.ID] = [2]string{
-				start.Format("2006-01-02"),
-				start.AddDate(0, 0, MonthlyDays-1).Format("2006-01-02"),
-			}
-		}
-	}
-	out := make([]dto.AdminRedemptionRow, 0, len(list))
-	for _, r := range list {
-		row := dto.AdminRedemptionRow{
-			ID: r.ID, OrderNo: orderNoMap[r.OrderID],
-			ServiceDate: r.ServiceDate.Time().Format("2006-01-02"),
-			OperatorID:  r.OperatorID, Remark: r.Remark, CreatedAt: r.CreatedAt,
-		}
-		if p, ok := periodMap[r.OrderID]; ok {
-			row.StartDate, row.EndDate = p[0], p[1]
-		}
-		out = append(out, row)
-	}
-	return out, total, nil
-}
-
 // ---------- 服务范围修改 ----------
 
 // UpdateArea 修改范围规则。只改规则本身，不碰启用状态（启停走独立接口）。

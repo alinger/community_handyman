@@ -2,7 +2,7 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
-  listOrders, listProviders, assignOrder, refund, redeem, quote,
+  listOrders, listProviders, assignOrder, refund, quote,
   listOrderEvents, listOrderRecords, fetchRecordBlobUrl, exportOrdersUrl,
   cancelOrderForUser, rescheduleOrder,
   type Order, type ProviderOption, type OrderQuery, type AdminEvent, type AdminRecord, ApiError,
@@ -180,83 +180,10 @@ async function doRefund() {
   }
 }
 
-// ---- 包月核销 ----
-const redeemVisible = ref(false)
-const redeemForm = reactive({ orderNo: '', date: '', remark: '', start: '', end: '' })
-async function openRedeem(o: Order) {
-  redeemForm.orderNo = o.order_no
-  redeemForm.date = o.service_date || new Date().toISOString().slice(0, 10)
-  redeemForm.remark = ''
-  redeemForm.start = o.monthly_start || ''
-  redeemForm.end = o.monthly_end || ''
-  redeemVisible.value = true
-}
-// 包月核销只能选服务周期内、且不晚于今天的日期（与后端校验一致）
-const TODAY = new Date()
-const redeemDisabledDate = (d: Date) => {
-  if (redeemForm.start && d < new Date(`${redeemForm.start}T00:00:00`)) return true
-  if (redeemForm.end && d > new Date(`${redeemForm.end}T23:59:59`)) return true
-  return d.getTime() > TODAY.getTime()
-}
-async function doRedeem() {
-  if (!redeemForm.date) {
-    ElMessage.warning('请选择核销日期')
-    return
-  }
-  try {
-    await redeem(redeemForm.orderNo, redeemForm.date, redeemForm.remark.trim())
-    ElMessage.success('核销成功')
-    redeemVisible.value = false
-    load()
-  } catch (e) {
-    if (e instanceof ApiError) ElMessage.error(e.message)
-  }
-}
-
-// ---- 历史陪诊报价（兼容金额为 0 的旧订单）----
-const quoteVisible = ref(false)
-const quoteForm = reactive({ orderNo: '', amount: 0, durationMin: 0, note: '' })
-async function openQuote(o: Order) {
-  quoteForm.orderNo = o.order_no
-  quoteForm.amount = 0
-  quoteForm.durationMin = 0
-  quoteForm.note = ''
-  quoteVisible.value = true
-}
-async function doQuote() {
-  if (quoteForm.amount <= 0) {
-    ElMessage.warning('请输入报价金额')
-    return
-  }
-  try {
-    await quote(quoteForm.orderNo, quoteForm.amount, quoteForm.durationMin, quoteForm.note.trim())
-    ElMessage.success('报价已提交')
-    quoteVisible.value = false
-    load()
-  } catch (e) {
-    if (e instanceof ApiError) ElMessage.error(e.message)
-  }
-}
-
-// ---- 代客取消 / 改期 ----
-const ADMIN_CANCELABLE = ['pending_payment', 'pending_accept', 'accepted', 'on_the_way']
-const adminCancelable = (s: string) => ADMIN_CANCELABLE.includes(s)
-
-// ---- 派单 / 改派 ----
-// 口径与后端 assignableStatuses 一致：服务一旦开始就不能换人，
-// 否则服务记录、收入归属和责任划分都会跟着错位。
-const ASSIGNABLE = ['pending_accept', 'accepted', 'on_the_way']
-const assignable = (s: string) => ASSIGNABLE.includes(s)
-
-/**
- * 该行有几个次要操作。为 0 时不渲染「更多」，
- * 避免出现一个点开空白菜单的按钮。
- */
 function moreCount(row: Order): number {
   let n = 0
   if (assignable(row.status)) n++ // 派单 / 改派
   if (adminCancelable(row.status)) n += 2 // 改期、代客取消
-  if (row.plan === 'monthly' && row.status !== 'canceled') n++ // 核销
   if (row.status === 'pending_accept' && row.total_amount === 0) n++ // 历史报价
   if (row.paid_amount > 0 && !['canceled', 'completed'].includes(row.status)) n++ // 退款
   return n
@@ -440,7 +367,6 @@ async function onExport() {
                 </el-dropdown-item>
                 <el-dropdown-item v-if="adminCancelable(row.status)" @click="openReschedule(row)">改期</el-dropdown-item>
                 <el-dropdown-item v-if="adminCancelable(row.status)" @click="openCancel(row)">代客取消</el-dropdown-item>
-                <el-dropdown-item v-if="row.plan === 'monthly' && row.status !== 'canceled'" @click="openRedeem(row)">核销</el-dropdown-item>
                 <el-dropdown-item v-if="row.status === 'pending_accept' && row.total_amount === 0" @click="openQuote(row)">历史报价</el-dropdown-item>
                 <el-dropdown-item v-if="row.paid_amount > 0 && !['canceled', 'completed'].includes(row.status)" divided @click="openRefund(row)">退款</el-dropdown-item>
               </el-dropdown-menu>
@@ -602,27 +528,6 @@ async function onExport() {
       <template #footer>
         <el-button @click="refundVisible = false">取消</el-button>
         <el-button type="danger" :loading="refunding" @click="doRefund">确认退款</el-button>
-      </template>
-    </el-dialog>
-
-    <!-- 核销 -->
-    <el-dialog v-model="redeemVisible" title="包月核销" width="440px">
-      <p v-if="redeemForm.start" class="dialog-hint">
-        包月服务周期：<b>{{ redeemForm.start }} ~ {{ redeemForm.end }}</b>（30 天，不累计不顺延）。
-        核销日期只能选周期内且不晚于今天的日期。
-      </p>
-      <el-form label-width="90px">
-        <el-form-item label="核销日期">
-          <el-date-picker
-            v-model="redeemForm.date" type="date" value-format="YYYY-MM-DD"
-            :disabled-date="redeemDisabledDate" style="width: 100%"
-          />
-        </el-form-item>
-        <el-form-item label="备注"><el-input v-model="redeemForm.remark" placeholder="如：首日服务完成" /></el-form-item>
-      </el-form>
-      <template #footer>
-        <el-button @click="redeemVisible = false">取消</el-button>
-        <el-button type="primary" @click="doRedeem">确认核销</el-button>
       </template>
     </el-dialog>
 

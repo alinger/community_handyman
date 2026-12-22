@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 
 	"gorm.io/gorm"
 
@@ -87,9 +88,25 @@ func (s *RefundService) Refund(ctx context.Context, orderNo string, amount int64
 		_ = s.payments.UpdateRefundStatus(ctx, rf.OutRefundNo, model.RefundFailed)
 		return nil, errs.Wrap(errs.CodeRefundFailed, err)
 	}
+	if !result.Success || result.Status == payment.RefundStatusFailed {
+		// 渠道受理即判关闭/异常：没有退出去，不能记账
+		_, _ = s.payments.TransitRefund(ctx, rf.OutRefundNo, []string{model.RefundPending}, model.RefundFailed, result.RefundID)
+		return nil, errs.Wrap(errs.CodeRefundFailed, errors.New("渠道未受理该笔退款"))
+	}
+
+	// 微信退款是异步的：受理后多半还是「处理中」，最终到账与否靠退款回调。
+	// 处理中也要先扣减可退额度，否则同一笔钱在回调到来前可以被重复申请退款；
+	// 回调若判定失败，会把额度加回来。
+	final := model.RefundProcessing
+	if result.Status == payment.RefundStatusSuccess {
+		final = model.RefundSuccess
+	}
 
 	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := s.payments.UpdateRefundStatus(ctx, rf.OutRefundNo, model.RefundSuccess); err != nil {
+		// 条件流转而不是直接覆盖：回调可能抢在本地记账之前到达并已把状态置为 success，
+		// 这里不能把它改回 processing
+		if _, err := s.payments.WithTx(tx).TransitRefund(ctx, rf.OutRefundNo,
+			[]string{model.RefundPending}, final, result.RefundID); err != nil {
 			return err
 		}
 		if err := tx.Model(&model.Order{}).Where("id = ?", o.ID).
@@ -120,12 +137,16 @@ func (s *RefundService) Refund(ctx context.Context, orderNo string, amount int64
 			}
 		}
 
+		remark := fmt.Sprintf("退款 %.2f 元：%s", float64(amount)/100, reason)
+		if final == model.RefundProcessing {
+			remark = fmt.Sprintf("退款 %.2f 元已受理，等待到账：%s", float64(amount)/100, reason)
+		}
 		return s.orders.WithTx(tx).AddEvent(ctx, &model.OrderEvent{
 			OrderID:    o.ID,
 			Node:       "refunded",
 			Operator:   operator,
 			OperatorID: &operatorID,
-			Remark:     fmt.Sprintf("退款 %d 元：%s", amount/100, reason),
+			Remark:     remark,
 		})
 	})
 	if err != nil {
@@ -134,6 +155,78 @@ func (s *RefundService) Refund(ctx context.Context, orderNo string, amount int64
 		return nil, errs.Wrap(errs.CodeInternal, err)
 	}
 
-	rf.Status = model.RefundSuccess
+	rf.Status = final
 	return rf, nil
+}
+
+// HandleRefundNotify 处理渠道退款回调。
+//
+// 回调会重复推送，也可能先于本地记账到达，所以每个终态只通过条件更新落一次：
+//   - 成功：把退款单置为 success；
+//   - 失败（关闭/异常，如用户银行卡已注销）：置为 failed，把已扣的可退额度加回订单，
+//     写订单节点并打 Error 日志，运营到「财务 → 退款单」里看到失败后人工处理（可重新发起退款）。
+//
+// 返回 nil 即告诉渠道「已收到」，返回错误渠道会稍后重推。
+func (s *RefundService) HandleRefundNotify(ctx context.Context, header http.Header, body []byte) error {
+	n, err := s.gw.VerifyRefundNotify(ctx, header, body)
+	if err != nil {
+		return errs.BizMsg(errs.CodeInvalidParam, "退款回调验签失败")
+	}
+	rf, err := s.payments.GetRefundByOutNo(ctx, n.OutRefundNo)
+	if err != nil {
+		return errs.Wrap(errs.CodeInternal, err)
+	}
+	if rf == nil {
+		// 不是本系统发起的退款单（如商户平台手动退款），确认收到即可，不必让渠道反复重推
+		slog.Warn("收到未知退款单的回调，已忽略", "out_refund_no", n.OutRefundNo)
+		return nil
+	}
+
+	if n.Status == payment.RefundStatusSuccess {
+		_, err := s.payments.TransitRefund(ctx, rf.OutRefundNo,
+			[]string{model.RefundPending, model.RefundProcessing}, model.RefundSuccess, n.RefundID)
+		if err != nil {
+			return errs.Wrap(errs.CodeInternal, err)
+		}
+		return nil
+	}
+
+	// 失败只能从「处理中」转入：此时额度已经扣过，才需要加回去
+	var transited bool
+	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		ok, terr := s.payments.WithTx(tx).TransitRefund(ctx, rf.OutRefundNo,
+			[]string{model.RefundProcessing}, model.RefundFailed, n.RefundID)
+		if terr != nil || !ok {
+			return terr
+		}
+		transited = true
+		if uerr := tx.Model(&model.Order{}).Where("id = ?", rf.OrderID).
+			Update("refunded_amount", gorm.Expr("GREATEST(refunded_amount - ?, 0)", rf.Amount)).Error; uerr != nil {
+			return uerr
+		}
+		return s.orders.WithTx(tx).AddEvent(ctx, &model.OrderEvent{
+			OrderID:  rf.OrderID,
+			Node:     "refund_failed",
+			Operator: "system",
+			Remark:   fmt.Sprintf("退款 %.2f 元未到账（渠道关闭/异常），请人工处理", float64(rf.Amount)/100),
+		})
+	})
+	if err != nil {
+		return errs.Wrap(errs.CodeInternal, err)
+	}
+	if transited {
+		slog.Error("微信退款失败，需人工处理", "out_refund_no", rf.OutRefundNo,
+			"order_id", rf.OrderID, "amount", rf.Amount)
+		return nil
+	}
+
+	// 没有流转：要么已经是终态（重复回调，忽略），要么本地记账还没完成（仍为 pending）
+	cur, gerr := s.payments.GetRefundByOutNo(ctx, rf.OutRefundNo)
+	if gerr != nil {
+		return errs.Wrap(errs.CodeInternal, gerr)
+	}
+	if cur != nil && cur.Status == model.RefundPending {
+		return errs.BizMsg(errs.CodeIllegalStatus, "退款单尚在落账，稍后重试")
+	}
+	return nil
 }

@@ -2,6 +2,11 @@ package dto
 
 import "time"
 
+// PayOrderReq 发起支付。WxCode 是小程序 wx.login 的临时 code，用来识别付款的微信用户。
+type PayOrderReq struct {
+	WxCode string `json:"wx_code" binding:"max=128"`
+}
+
 // CreateOrderReq 创建订单。
 type CreateOrderReq struct {
 	AddressID   uint64  `json:"address_id" binding:"required"`

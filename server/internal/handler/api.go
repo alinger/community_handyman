@@ -2,6 +2,8 @@
 package handler
 
 import (
+	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -439,13 +441,13 @@ func (a *API) CreateOrder(c *gin.Context) {
 	if !bindJSON(c, &req) {
 		return
 	}
-	order, pay, err := a.Order.Create(c.Request.Context(), middleware.CurrentUserID(c), req)
+	order, err := a.Order.Create(c.Request.Context(), middleware.CurrentUserID(c), req)
 	if err != nil {
 		response.Fail(c, err)
 		return
 	}
 
-	// 试运行期跳过支付：直接按「支付成功」把订单推到待接单，并作废支付参数。
+	// 试运行期跳过支付：直接按「支付成功」把订单推到待接单，
 	// 前端拿到的 order.status 已经是待接单，因此不会再走支付弹窗。
 	// 0 元订单（免费次数抵扣）无论开关如何都没有支付环节，走同一条推进逻辑。
 	if a.SkipPay || order.TotalAmount == 0 {
@@ -453,7 +455,6 @@ func (a *API) CreateOrder(c *gin.Context) {
 			response.Fail(c, err)
 			return
 		}
-		pay = nil
 	}
 
 	// 跳过支付后状态已变，详情必须重新取
@@ -463,12 +464,9 @@ func (a *API) CreateOrder(c *gin.Context) {
 		return
 	}
 	resp := dto.CreateOrderResp{Order: *detail}
-	if pay != nil {
-		resp.Pay = pay
-	} else if a.SkipPay || order.TotalAmount == 0 {
+	if a.SkipPay || order.TotalAmount == 0 {
 		resp.PayHint = "无需在线支付，订单已提交"
 	} else {
-		// 正常流程所有服务都会返回支付参数；这里只留兜底，不再有人工报价
 		resp.PayHint = "请在订单详情页完成支付"
 	}
 	response.Created(c, resp)
@@ -533,7 +531,13 @@ func (a *API) OrderDetail(c *gin.Context) {
 // @Security     UserID
 // @Router       /api/v1/orders/{orderNo}/pay [post]
 func (a *API) RepayOrder(c *gin.Context) {
-	pr, err := a.Order.Repay(c.Request.Context(), middleware.CurrentUserID(c), c.Param("orderNo"))
+	// 请求体可省略：旧版客户端不带
+	var req dto.PayOrderReq
+	if err := c.ShouldBindJSON(&req); err != nil && !errors.Is(err, io.EOF) {
+		response.Fail(c, errs.BizMsg(errs.CodeInvalidParam, "参数校验失败: "+err.Error()))
+		return
+	}
+	pr, err := a.Order.Repay(c.Request.Context(), middleware.CurrentUserID(c), c.Param("orderNo"), req.WxCode)
 	if err != nil {
 		response.Fail(c, err)
 		return

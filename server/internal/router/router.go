@@ -130,6 +130,7 @@ func New(cfg *config.Config, db *gorm.DB, gw payment.Gateway, store storage.Stor
 	// 微信登录：dev 且未配 appid 时退化为「code 即 openid」，让前端流程可联调
 	wechatAuthSvc := service.NewWechatAuthService(userRepo, authSvc, wxClient,
 		slog.Default(), cfg.App.Env == "dev")
+	orderSvc.SetOpenIDResolver(wechatAuthSvc.ResolveOpenID)
 	deps.Order = orderSvc
 	deps.Monthly = monthlySvc
 	deps.SMS = smsSvc

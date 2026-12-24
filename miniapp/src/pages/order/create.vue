@@ -682,7 +682,19 @@ async function submit() {
     // 试运行期后端会跳过支付、直接进入待接单，此时不需要也不应该调起支付。
     // 保留 pending_payment 分支：微信支付接入后这段代码不用改。
     if (res.order.status === 'pending_payment') {
-      await startPay(res.order.order_no)
+      try {
+        await startPay(res.order.order_no)
+      } catch (e) {
+        // 订单已经建好，支付失败也要进详情页补付，不能提示「提交失败」让用户重复下单
+        await new Promise<void>((resolve) => {
+          uni.showModal({
+            title: '支付失败',
+            content: e instanceof ApiError ? e.message : '可在订单详情页继续支付',
+            showCancel: false,
+            complete: () => resolve(),
+          })
+        })
+      }
     } else {
       uni.showToast({ title: '下单成功', icon: 'success' })
     }

@@ -175,6 +175,11 @@ func (s *WechatAuthService) bindPhone(ctx context.Context, userID uint64, phone 
 	return s.auth.SessionFor(u)
 }
 
+// ResolveOpenID 供支付环节用 code 识别当前微信用户，不建号、不登录。
+func (s *WechatAuthService) ResolveOpenID(ctx context.Context, code string) (string, error) {
+	return s.resolveOpenID(ctx, code)
+}
+
 // resolveOpenID 把 code 换成 openid。
 // 未配置 appid 的 dev 环境退化为「code 即 openid」，让前端流程可联调；
 // 生产缺配置属于部署错误，必须显式报错而不是悄悄放行。

@@ -585,8 +585,13 @@ export function orderDetail(orderNo: string) {
   return request<Order>({ url: `/api/v1/orders/${orderNo}` })
 }
 
-export function payOrder(orderNo: string) {
-  return request<PayParams>({ url: `/api/v1/orders/${orderNo}/pay`, method: 'POST', loading: true })
+export function payOrder(orderNo: string, wxCode = '') {
+  return request<PayParams>({
+    url: `/api/v1/orders/${orderNo}/pay`,
+    method: 'POST',
+    data: { wx_code: wxCode },
+    loading: true,
+  })
 }
 
 export function cancelOrder(orderNo: string, reason: string) {

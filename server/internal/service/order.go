@@ -39,6 +39,13 @@ type OrderService struct {
 	pay       payment.Gateway
 	// box 门禁密码等敏感字段的加解密器，未配置时相关字段不会落库
 	box *securefield.Box
+	// openidByCode 用 wx.login 的 code 换 openid，见 SetOpenIDResolver
+	openidByCode openIDResolver
+}
+
+// SetOpenIDResolver 注入 code 换 openid 的实现，支付时识别当前付款的微信用户。
+func (s *OrderService) SetOpenIDResolver(f func(ctx context.Context, code string) (string, error)) {
+	s.openidByCode = f
 }
 
 func NewOrderService(db *gorm.DB, orders *repository.OrderRepo, slots *repository.SlotRepo,
@@ -134,15 +141,15 @@ func (s *OrderService) Preview(ctx context.Context, userID uint64, req dto.Previ
 // Create 创建订单并预占库存，随后发起支付。
 // 陪诊自 000006 起按服务项自动计价，与其它服务一样下单即支付；
 // res.ManualQuote 恒为 false，下面的分支仅作为历史兜底保留。
-func (s *OrderService) Create(ctx context.Context, userID uint64, req dto.CreateOrderReq) (*model.Order, *payment.PrepayResult, error) {
+func (s *OrderService) Create(ctx context.Context, userID uint64, req dto.CreateOrderReq) (*model.Order, error) {
 	addr, sku, date, err := s.validate(ctx, userID, req)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 
 	res, err := s.calc(ctx, userID, addr, sku, date, req)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 
 	// 代倒垃圾自 000013 起的业务口径：
@@ -170,7 +177,7 @@ func (s *OrderService) Create(ctx context.Context, userID uint64, req dto.Create
 			}
 			if req.ExtraSlotCode != "" {
 				if !containsStr(rules.ExtraSlotOptions, req.ExtraSlotCode) {
-					return nil, nil, errs.BizMsg(errs.CodeInvalidParam, "备选服务时间不在可选项内")
+					return nil, errs.BizMsg(errs.CodeInvalidParam, "备选服务时间不在可选项内")
 				}
 				extraSlot = req.ExtraSlotCode
 			}
@@ -185,7 +192,7 @@ func (s *OrderService) Create(ctx context.Context, userID uint64, req dto.Create
 			// 单次：正常按次收费；仍有赠送额度时自动抵扣（额度只是抵扣，不是准入门槛）
 			quota, qerr := s.quotas.Get(ctx, userID, model.ServiceGarbage)
 			if qerr != nil {
-				return nil, nil, errs.Wrap(errs.CodeInternal, qerr)
+				return nil, errs.Wrap(errs.CodeInternal, qerr)
 			}
 			if quota.Remaining() > 0 {
 				freeQuotaUsed = true
@@ -207,10 +214,10 @@ func (s *OrderService) Create(ctx context.Context, userID uint64, req dto.Create
 	if !isMonthly {
 		slot, serr := s.slots.Get(ctx, date, slotCode, model.ServiceType(req.ServiceType))
 		if serr != nil {
-			return nil, nil, errs.Wrap(errs.CodeInternal, serr)
+			return nil, errs.Wrap(errs.CodeInternal, serr)
 		}
 		if slot == nil || !slot.Available() {
-			return nil, nil, errs.Biz(errs.CodeSlotFull)
+			return nil, errs.Biz(errs.CodeSlotFull)
 		}
 	}
 
@@ -295,33 +302,16 @@ func (s *OrderService) Create(ctx context.Context, userID uint64, req dto.Create
 		})
 	})
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 
-	if res.ManualQuote {
-		return order, nil, nil
-	}
-
-	// 0 元订单（免费次数抵扣）没有支付环节，渠道也不接受金额 0 的预下单
-	if order.TotalAmount <= 0 {
-		return order, nil, nil
-	}
-
-	pr, err := s.pay.Prepay(ctx, payment.PrepayRequest{
-		OrderNo:     order.OrderNo,
-		Amount:      order.TotalAmount,
-		Description: serviceName(order.ServiceType),
-		OpenID:      s.userOpenid(ctx, userID),
-	})
-	if err != nil {
-		// 订单已落库并占库存，支付失败允许用户重新发起，不整单回滚
-		return order, nil, errs.Wrap(errs.CodePayFailed, err)
-	}
-	return order, &pr, nil
+	// 这里不做渠道预下单：JSAPI 支付要用当前微信用户的 openid，
+	// 由客户端随后调 Repay（POST /orders/:orderNo/pay）带上 wx.login 的 code 发起。
+	return order, nil
 }
 
 // Repay 重新发起支付，用于支付失败或用户主动重试。
-func (s *OrderService) Repay(ctx context.Context, userID uint64, orderNo string) (*payment.PrepayResult, error) {
+func (s *OrderService) Repay(ctx context.Context, userID uint64, orderNo, wxCode string) (*payment.PrepayResult, error) {
 	o, err := s.orders.GetByNo(ctx, orderNo)
 	if err != nil {
 		return nil, errs.Wrap(errs.CodeInternal, err)
@@ -339,11 +329,16 @@ func (s *OrderService) Repay(ctx context.Context, userID uint64, orderNo string)
 		return nil, errs.BizMsg(errs.CodeIllegalStatus, "订单金额异常，请联系客服")
 	}
 
+	openid, err := payerOpenID(ctx, s.userOpenid(ctx, userID), wxCode, s.openidByCode)
+	if err != nil {
+		return nil, err
+	}
+
 	pr, err := s.pay.Prepay(ctx, payment.PrepayRequest{
 		OrderNo:     o.OrderNo,
 		Amount:      o.TotalAmount,
 		Description: serviceName(o.ServiceType),
-		OpenID:      s.userOpenid(ctx, userID),
+		OpenID:      openid,
 	})
 	if err != nil {
 		return nil, errs.Wrap(errs.CodePayFailed, err)
@@ -710,9 +705,7 @@ func (s *OrderService) calc(ctx context.Context, userID uint64, _ *model.Address
 	return res, nil
 }
 
-// userOpenid 取用户 openid（微信支付 JSAPI 需要）。
-// 纯手机号注册、从未微信登录的用户没有 openid：沙箱渠道不使用该字段，
-// 微信渠道会在 Prepay 时给出明确报错，引导用户微信登录后再支付。
+// userOpenid 取账号上存的 openid。手机号注册的账号存的是占位值，见 payerOpenID。
 func (s *OrderService) userOpenid(ctx context.Context, userID uint64) string {
 	u, err := s.users.GetByID(ctx, userID)
 	if err != nil || u == nil {

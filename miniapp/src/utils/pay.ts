@@ -8,8 +8,24 @@
 import { payOrder } from '@/api'
 import { BASE_URL } from '@/utils/request'
 
+/** 取当前微信用户的临时 code，后端据此确定付款人（手机号登录的账号没有 openid） */
+function payerCode(): Promise<string> {
+  return new Promise((resolve) => {
+    // #ifdef MP-WEIXIN
+    uni.login({
+      provider: 'weixin',
+      success: (res) => resolve(res.code || ''),
+      fail: () => resolve(''),
+    })
+    // #endif
+    // #ifndef MP-WEIXIN
+    resolve('')
+    // #endif
+  })
+}
+
 export async function startOrderPay(orderNo: string): Promise<void> {
-  const pay = await payOrder(orderNo)
+  const pay = await payOrder(orderNo, await payerCode())
   if (pay.provider === 'wechat' && pay.params) {
     // #ifdef MP-WEIXIN
     await new Promise<void>((resolve, reject) => {
